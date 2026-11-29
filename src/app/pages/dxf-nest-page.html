@@ -383,19 +383,54 @@
       <div class="tabs">
         <button [class.on]="view() === 'src'" (click)="view.set('src')">Bản vẽ gốc</button>
         <button [class.on]="view() === 'nest'" (click)="view.set('nest')" [disabled]="!stats().sheets">Sắp tôn ({{ stats().sheets }} tấm)</button>
+        @if (view() === 'nest' && stats().sheets) {
+          <span class="sheet-nav">
+            <button [class.on]="focusIdx() === null" (click)="showSheet(null)" title="Xem tất cả tấm (Esc)">Tất cả</button>
+            <button (click)="stepSheet(-1)" title="Tấm trước (←)">◀</button>
+            <select class="sheet-sel" [value]="focusIdx() ?? ''" (change)="showSheet($any($event.target).value === '' ? null : +$any($event.target).value)">
+              <option value="">— chọn tấm —</option>
+              @for (s of final().sheets; track s.index; let i = $index) {
+                <option [value]="i">Tấm {{ s.index }}/{{ stats().sheets }} · {{ s.sheetW }}×{{ s.sheetH }}</option>
+              }
+            </select>
+            <button (click)="stepSheet(1)" title="Tấm sau (→)">▶</button>
+          </span>
+        }
         <span class="spacer"></span>
         <span class="hint-dark">
           @if (selecting()) {
             Kéo khung quanh các chi tiết cần lấy · Shift = thêm
           } @else if (view() === 'src') {
             Bấm vào chi tiết để bật/tắt · cuộn = zoom · kéo = di chuyển · nháy đúp = vừa khung
+          } @else if (focusIdx() === null) {
+            Bấm vào 1 tấm để xem riêng · cuộn = zoom · kéo = di chuyển
           } @else {
-            Cuộn = zoom · kéo = di chuyển · nháy đúp = vừa khung
+            ← → chuyển tấm · Esc = xem tất cả · nháy đúp = vừa tấm
           }
         </span>
       </div>
       <div class="stage-wrap" [class.selecting]="selecting()">
         <div #stage class="stage"></div>
+        @if (view() === 'nest' && focusInfo(); as fi) {
+          <div class="sheet-info">
+            <div class="si-head">
+              <b>Tấm {{ fi.index }}/{{ fi.total }}</b> · {{ fi.w }}×{{ fi.h }}
+              @if (!fi.whole) {
+                · <b class="ok-green">{{ pct(fi.util) }}</b>
+              }
+            </div>
+            <div class="si-sub">{{ fi.count }} chi tiết trên tấm</div>
+            <div class="si-list">
+              @for (r of fi.rows; track r.code) {
+                <div class="si-row" [class.fill]="r.filler">
+                  <span class="mono">{{ r.code }}</span>
+                  <span class="num muted">{{ fmt(r.w, 0) }}×{{ fmt(r.h, 0) }}</span>
+                  <b class="num">×{{ r.n }}</b>
+                </div>
+              }
+            </div>
+          </div>
+        }
         @if (!exploded() && !loading()) {
           <div class="placeholder">
             <b>Chưa có bản vẽ</b>

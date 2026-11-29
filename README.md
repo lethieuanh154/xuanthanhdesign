@@ -145,6 +145,9 @@ khổ tôn, xuất **ảnh JPG** các tấm tôn (nền tối, nét trắng, ki�
    **Cắt chung cạnh** (luôn bật): xếp khe 0, các đoạn cắt thẳng hàng chồng nhau được gộp 1 đường (`mergeCollinear`) →
    cạnh chung cắt 1 lần; biên ngoài xuất dạng `LINE` (CAM tự nối), lỗ vẫn là vòng kín. Mỗi chi tiết hụt ~½ vết cắt
    ở cạnh chung. Kiểm tra file NHÁP: 11 file, mọi toạ độ trong khổ, 0 đoạn cắt chồng nhau.
+   **Xem trước — tab "Sắp tôn (n tấm)"**: chế độ *Tất cả* hoặc từng tấm (thanh ◀ chọn tấm ▶, hoặc bấm vào 1 tấm;
+   phím ← → chuyển tấm, Esc về tất cả). Khi xem 1 tấm: phóng vừa tấm + bảng thông tin (khổ, % sử dụng, danh sách
+   chi tiết mã × số lượng, chi tiết phụ màu xanh lơ). Xem trước luôn đúng phương án sẽ xuất DXF / JPG.
 7. **Xuất JPG**: độ nét (0,5 / 1 / 2 px/mm), màu nét trắng hoặc theo bản vẽ, tiêu đề từng tấm, mã chi tiết.
    **JPG gộp** (mọi tấm 1 ảnh) tự giảm độ nét khi quá ≤ 32 triệu điểm / ≤ 12 000 px mỗi chiều — canvas quá lớn trình
    duyệt KHÔNG báo lỗi mà ra ảnh đen; sau khi vẽ đọc lại 1 điểm nền, sai → thử lại nhỏ hơn. **ZIP ảnh từng tấm**:

@@ -159,6 +159,7 @@ const keyOf = (p: ImportedPart): string => `${Math.round(p.world.minX)},${Math.r
   selector: 'app-dxf-nest-page',
   imports: [RouterLink],
   templateUrl: './dxf-nest-page.html',
+  host: { '(window:keydown)': 'onKey($event)' },
   styleUrl: './dxf-nest-page.scss',
 })
 export class DxfNestPage implements AfterViewInit, OnDestroy {
@@ -212,6 +213,8 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
   readonly codes = signal(false);
   readonly colorMode = signal<'white' | 'drawing'>('white');
   readonly view = signal<'src' | 'nest'>('src');
+  /** Tab Sắp tôn: null = xem tất cả tấm; số = chỉ số tấm đang xem (phóng vừa tấm đó). */
+  readonly focusSheet = signal<number | null>(null);
   readonly exporting = signal(false);
 
   readonly exploded = computed(() => {
@@ -371,6 +374,52 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
     return { ...base, sheets: fill.sheets, fill };
   });
 
+  /** Chỉ số tấm đang xem (đã kẹp trong phạm vi số tấm hiện có). */
+  readonly focusIdx = computed(() => {
+    const f = this.focusSheet(),
+      n = this.final().sheets.length;
+    return f === null || !n ? null : Math.min(Math.max(0, f), n - 1);
+  });
+
+  /** Thông tin tấm đang xem: khổ, % sử dụng, chi tiết trên tấm (mã × số lượng; chi tiết phụ riêng). */
+  readonly focusInfo = computed(() => {
+    const i = this.focusIdx();
+    if (i === null) return null;
+    const sh = this.final().sheets[i];
+    const map = this.allParts();
+    const rows = new Map<string, { code: string; n: number; filler: boolean; w: number; h: number }>();
+    for (const pl of sh.placements) {
+      const part = map.get(pl.id);
+      const r = rows.get(pl.id) ?? { code: part?.code ?? pl.id, n: 0, filler: !!pl.filler, w: part?.w ?? pl.w, h: part?.h ?? pl.h };
+      r.n++;
+      rows.set(pl.id, r);
+    }
+    const list = [...rows.values()].sort((a, b) => Number(a.filler) - Number(b.filler) || a.code.localeCompare(b.code));
+    return { index: sh.index, total: this.final().sheets.length, w: sh.sheetW, h: sh.sheetH, util: this.utilOf([sh]), whole: !!sh.whole, rows: list, count: sh.placements.length };
+  });
+
+  showSheet(i: number | null): void {
+    this.view.set('nest');
+    this.focusSheet.set(i);
+  }
+
+  stepSheet(d: number): void {
+    const n = this.final().sheets.length;
+    if (!n) return;
+    const cur = this.focusIdx();
+    this.showSheet(cur === null ? (d > 0 ? 0 : n - 1) : (cur + d + n) % n);
+  }
+
+  /** Phím tắt tab Sắp tôn: ← → chuyển tấm, Esc về xem tất cả. */
+  onKey(ev: KeyboardEvent): void {
+    if (this.view() !== 'nest' || (ev.target as HTMLElement)?.tagName === 'INPUT') return;
+    if (ev.key === 'ArrowRight') this.stepSheet(1);
+    else if (ev.key === 'ArrowLeft') this.stepSheet(-1);
+    else if (ev.key === 'Escape') this.focusSheet.set(null);
+    else return;
+    ev.preventDefault();
+  }
+
   /** % sử dụng của một danh sách tấm (tôn thực / diện tích tấm), bỏ tấm sắp sẵn. */
   private utilOf(sheets: PackSheet[]): number {
     const map = this.allParts();
@@ -477,6 +526,7 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
       this.view();
       this.exploded();
       this.layout();
+      this.focusIdx();
       if (!this.ready()) return;
       untracked(() => this.refit());
     });
@@ -657,7 +707,13 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
     if (!cnc) return;
     if (this.view() === 'nest' && this.final().sheets.length) {
       const lay = this.layout();
-      cnc.fit(lay.W, lay.H, 16);
+      const i = this.focusIdx();
+      const sh = i !== null ? this.final().sheets[i] : null;
+      if (sh && lay.boxes[i!]) {
+        const b = lay.boxes[i!];
+        // phóng vừa 1 tấm (kể cả dòng tiêu đề phía trên)
+        cnc.fit(sh.sheetW, sh.sheetH + lay.titleH, 24, 24, b.x, b.y - lay.titleH);
+      } else cnc.fit(lay.W, lay.H, 16);
     } else {
       const ex = this.exploded();
       if (ex) {
@@ -701,7 +757,14 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
   }
 
   private clickAt(p: { x: number; y: number }): void {
-    if (this.view() !== 'src') return;
+    if (this.view() === 'nest') {
+      if (this.focusIdx() !== null) return;
+      const lay = this.layout();
+      const sheets = this.final().sheets;
+      const i = lay.boxes.findIndex((b, k) => sheets[k] && p.x >= b.x && p.x <= b.x + sheets[k].sheetW && p.y >= b.y - lay.titleH && p.y <= b.y + sheets[k].sheetH);
+      if (i >= 0) this.focusSheet.set(i);
+      return;
+    }
     const part = this.partAt(p);
     if (part) this.toggle(part);
   }
