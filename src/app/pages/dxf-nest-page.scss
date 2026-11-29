@@ -153,6 +153,9 @@
     color: var(--steel-500);
   }
 }
+.layers.colors {
+  max-height: 170px;
+}
 .seg.mini {
   flex-wrap: nowrap;
   gap: 0;
@@ -252,6 +255,21 @@
       color: var(--warn);
     }
   }
+}
+.dxf-btns {
+  margin-top: 8px;
+  .btn {
+    flex: 1;
+    justify-content: center;
+  }
+}
+.warn-txt {
+  display: block;
+  color: #9a5b00;
+}
+.ok-txt {
+  color: var(--ok);
+  font-weight: 600;
 }
 .go {
   width: 100%;

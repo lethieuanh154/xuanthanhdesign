@@ -1,4 +1,4 @@
-import { BBox, DetectResult, ExplodedDxf, ImportedPart, PackSheet, Pt } from '../geometry';
+import { BBox, DetectResult, ExplodedDxf, ImportedPart, PackSheet, Pt, RawPath } from '../geometry';
 
 /**
  * Vẽ bằng Canvas 2D thuần — dùng chung cho khung xem (bên trong Konva.Shape) và xuất JPG (canvas ẩn).
@@ -6,6 +6,8 @@ import { BBox, DetectResult, ExplodedDxf, ImportedPart, PackSheet, Pt } from '..
  */
 
 export const NEST_BG = '#1f252d';
+/** Đường gấp (chấn) — xanh lá theo quy ước bản vẽ phôi của xưởng. */
+export const BEND_GREEN = '#3ddc5a';
 
 export interface NestDrawOpts {
   titles: boolean;
@@ -14,6 +16,8 @@ export interface NestDrawOpts {
   colorMode: 'white' | 'drawing';
   /** Chi tiết đang trỏ chuột trong danh sách (key) — tô vàng. */
   highlight?: string | null;
+  /** Tổng số tấm của phương án (khi vẽ riêng từng tấm) — mặc định = số tấm đang vẽ. */
+  total?: number;
 }
 
 export interface NestLayout {
@@ -24,18 +28,26 @@ export interface NestLayout {
   titleH: number;
 }
 
-/** Xếp các tấm thành hàng (tối đa `perRow` tấm/hàng), có lề và chỗ ghi tiêu đề. */
-export function nestLayout(n: number, sheetW: number, sheetH: number, titles: boolean, perRow = 6): NestLayout {
-  const gap = Math.round(Math.max(sheetW, sheetH) * 0.06);
-  const titleH = titles ? Math.round(Math.max(sheetW, sheetH) * 0.035) : 0;
+/** Xếp các tấm thành hàng (tối đa `perRow` tấm/hàng), có lề và chỗ ghi tiêu đề; mỗi tấm có thể khác khổ. */
+export function nestLayout(sizes: { w: number; h: number }[], titles: boolean, perRow = 6): NestLayout {
+  const big = sizes.reduce((a, s) => Math.max(a, s.w, s.h), 1);
+  const gap = Math.round(big * 0.06);
+  const titleH = titles ? Math.round(big * 0.035) : 0;
   const pad = gap;
-  const cols = Math.max(1, Math.min(n, perRow));
-  const rows = Math.max(1, Math.ceil(n / perRow));
-  const boxes = Array.from({ length: n }, (_, i) => ({
-    x: pad + (i % perRow) * (sheetW + gap),
-    y: pad + titleH + Math.floor(i / perRow) * (sheetH + titleH + gap),
-  }));
-  return { boxes, W: 2 * pad + cols * sheetW + (cols - 1) * gap, H: 2 * pad + rows * (sheetH + titleH) + (rows - 1) * gap, titleH };
+  const boxes: { x: number; y: number }[] = [];
+  let y = pad + titleH,
+    W = 0;
+  for (let r = 0; r * perRow < sizes.length; r++) {
+    const row = sizes.slice(r * perRow, (r + 1) * perRow);
+    let x = pad;
+    for (const s of row) {
+      boxes.push({ x, y });
+      x += s.w + gap;
+    }
+    W = Math.max(W, x - gap + pad);
+    y += Math.max(...row.map((s) => s.h)) + titleH + gap;
+  }
+  return { boxes, W: Math.max(W, 2 * pad), H: Math.max(y - gap - titleH + pad, 2 * pad), titleH };
 }
 
 function polyPath(c: CanvasRenderingContext2D, pts: Pt[], tf: (p: Pt) => Pt, closed: boolean): void {
@@ -59,7 +71,6 @@ export function drawNest(
   k: number,
   sheets: PackSheet[],
   parts: ReadonlyMap<string, ImportedPart>,
-  sheet: { w: number; h: number },
   lay: NestLayout,
   opts: NestDrawOpts,
 ): void {
@@ -68,6 +79,7 @@ export function drawNest(
   sheets.forEach((s, i) => {
     const o = lay.boxes[i];
     if (!o) return;
+    const sheet = { w: s.sheetW, h: s.sheetH };
     // tấm tôn
     c.fillStyle = '#262d36';
     c.fillRect(o.x, o.y, sheet.w, sheet.h);
@@ -82,7 +94,7 @@ export function drawNest(
       c.textBaseline = 'alphabetic';
       c.textAlign = 'left';
       const info = s.whole ? 'sắp sẵn' : `${s.placements.length} chi tiết · ${pct}%`;
-      c.fillText(`Tấm ${s.index}/${sheets.length} · ${sheet.w}×${sheet.h} · ${info}`, o.x, o.y - lay.titleH * 0.3);
+      c.fillText(`Tấm ${s.index}/${opts.total ?? sheets.length} · ${sheet.w}×${sheet.h} · ${info}`, o.x, o.y - lay.titleH * 0.3);
     }
     for (const pl of s.placements) {
       const part = parts.get(pl.id);
@@ -100,7 +112,7 @@ export function drawNest(
       for (const l of part.lines) {
         c.beginPath();
         polyPath(c, l.pts, tf, false);
-        c.strokeStyle = opts.colorMode === 'drawing' ? l.color : '#8f9aa6';
+        c.strokeStyle = opts.colorMode === 'drawing' ? l.color : BEND_GREEN; // quy ước: gấp = xanh lá
         c.stroke();
       }
       c.lineWidth = lw;
@@ -144,19 +156,28 @@ export function drawSource(
   k: number,
   ex: ExplodedDxf,
   det: DetectResult,
-  modes: Readonly<Record<string, LayerMode>>,
+  roleOf: (p: RawPath) => LayerMode,
   included: (key: string) => boolean,
   keyOf: (p: ImportedPart) => string,
   highlight: string | null,
+  labelOf: (p: ImportedPart) => string = (p) => p.code,
 ): void {
   const ext = ex.extents;
   const W = (p: Pt): Pt => ({ x: p.x - ext.minX, y: ext.maxY - p.y });
   const lw = 1 / k;
+  // 0) khung bảng phôi (đã bỏ khỏi danh sách chi tiết) — viền trắng đứt
+  c.beginPath();
+  for (const f of det.frames) polyPath(c, f, W, true);
+  c.strokeStyle = '#cfd6dd';
+  c.lineWidth = 1.5 * lw;
+  c.setLineDash([10 / k, 6 / k]);
+  c.stroke();
+  c.setLineDash([]);
   // 1) toàn bộ nét theo layer — gộp 1 path cho mỗi nhóm để vẽ nhanh
   for (const mode of ['show', 'cut'] as const) {
     c.beginPath();
-    for (const p of ex.paths) if ((modes[p.layer] ?? 'cut') === mode) polyPath(c, p.pts, W, p.closed);
-    c.strokeStyle = mode === 'cut' ? '#56606b' : '#39424c';
+    for (const p of ex.paths) if (roleOf(p) === mode) polyPath(c, p.pts, W, p.closed);
+    c.strokeStyle = mode === 'cut' ? '#56606b' : '#2f7a3f'; // nét gấp: xanh lá tối
     c.lineWidth = lw;
     c.stroke();
   }
@@ -196,7 +217,7 @@ export function drawSource(
       c.textAlign = 'center';
       c.textBaseline = 'middle';
       const m = W({ x: (part.world.minX + part.world.maxX) / 2, y: (part.world.minY + part.world.maxY) / 2 });
-      c.fillText(part.code, m.x, m.y);
+      c.fillText(labelOf(part), m.x, m.y);
     }
   }
   // 3) nét layer cắt bị bỏ (đường lẻ, nhóm quá nhỏ)

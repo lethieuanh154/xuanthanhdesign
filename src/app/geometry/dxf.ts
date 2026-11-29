@@ -22,8 +22,11 @@ const f = (v: number): string => {
   return s.replace(/\.?0+$/, '') || '0';
 };
 
-class DxfBuilder {
+export class DxfBuilder {
   private lines: string[] = [];
+
+  /** `layers`: bảng layer ghi vào TABLES (mặc định quy ước app: CUT xanh lá…). */
+  constructor(private readonly layers: { name: string; color: number }[] = LAYERS) {}
   minX = Infinity;
   minY = Infinity;
   maxX = -Infinity;
@@ -143,8 +146,8 @@ class DxfBuilder {
     g(0, 'ENDTAB');
     g(0, 'TABLE');
     g(2, 'LAYER');
-    g(70, LAYERS.length + 1);
-    for (const l of [{ name: '0', color: 7 }, ...LAYERS]) {
+    g(70, this.layers.length + 1);
+    for (const l of [{ name: '0', color: 7 }, ...this.layers]) {
       g(0, 'LAYER');
       g(2, l.name);
       g(70, 0);
@@ -174,7 +177,7 @@ class DxfBuilder {
     // ENTITIES
     g(0, 'SECTION');
     g(2, 'ENTITIES');
-    out.push(...this.lines);
+    for (const l of this.lines) out.push(l); // không dùng push(...): file lớn vượt giới hạn số tham số
     g(0, 'ENDSEC');
     g(0, 'EOF');
     return out.join('\r\n') + '\r\n';

@@ -49,6 +49,8 @@ export interface DwgEntityLike {
   columnSpacing?: number;
   rowSpacing?: number;
   extrusionDirection?: P3;
+  text?: string;
+  textHeight?: number;
 }
 
 export interface DwgDatabaseLike {
@@ -107,8 +109,12 @@ function convertEntity(e: DwgEntityLike, paper: boolean): DxfEntityLike {
         columnSpacing: e.columnSpacing,
         rowSpacing: e.rowSpacing,
       };
+    case 'TEXT':
+      return { ...base, text: e.text, startPoint: e.startPoint, textHeight: e.textHeight };
+    case 'MTEXT':
+      return { ...base, text: e.text, position: e.insertionPoint, height: e.textHeight };
     default:
-      return base; // TEXT, MTEXT, DIMENSION, HATCH… — explodeDxf đếm vào "bỏ qua"
+      return base; // DIMENSION, HATCH… — explodeDxf đếm vào "bỏ qua"
   }
 }
 

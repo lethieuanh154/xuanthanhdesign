@@ -71,6 +71,24 @@
             }
           </div>
           <div class="field opts">
+            <label title="Màu nét đè lên layer: Cắt = đường cắt; Gấp = đường chấn (không cắt, xuất layer BEND xanh lá); Tắt = bỏ">Màu nét</label>
+            <div class="layers colors">
+              @for (c of colors(); track c.color) {
+                <div class="layer" [class.off]="colorModeOf(c.color) === 'off'">
+                  <span class="sw" [style.background]="c.color"></span>
+                  <span class="ln mono">{{ c.color }}</span>
+                  <span class="cnt num">{{ c.count }}</span>
+                  <span class="seg mini">
+                    <button [class.on]="colorModeOf(c.color) === 'cut'" (click)="setColorMode(c.color, 'cut')">Cắt</button>
+                    <button [class.on]="colorModeOf(c.color) === 'show'" (click)="setColorMode(c.color, 'show')">Gấp</button>
+                    <button [class.on]="colorModeOf(c.color) === 'off'" (click)="setColorMode(c.color, 'off')">Tắt</button>
+                  </span>
+                </div>
+              }
+            </div>
+            <span class="muted small">Mặc định: trắng = cắt, xanh lá (#00ff00) = gấp.</span>
+          </div>
+          <div class="field opts">
             <label>Đơn vị bản vẽ</label>
             <div class="seg">
               @for (u of units; track u.v) {
@@ -113,13 +131,27 @@
             <button class="btn sm" [class.on]="selecting()" (click)="startSelect()" title="Kéo khung trên bản vẽ để chỉ lấy chi tiết trong khung (giữ Shift để thêm)">⬚ Chọn vùng</button>
             <button class="btn sm" (click)="selectAll(true)">Chọn hết</button>
             <button class="btn sm" (click)="selectAll(false)">Bỏ hết</button>
+            <button class="btn sm" (click)="resetAuto()" title="Về lại lựa chọn và số lượng đọc từ bản vẽ (khung + nhãn SL)">↺ Theo bản vẽ</button>
             <span class="spacer"></span>
-            <label class="setq" title="Nhân số lượng mọi chi tiết (số bộ tủ)">
-              Số bộ
+            <label class="setq" title="Nhân thêm số lượng mọi chi tiết">
+              Nhân ×
               <input class="input num" type="number" min="1" max="999" [value]="sets()" (change)="sets.set(num($any($event.target).value, 1, 999, 1))" />
             </label>
           </div>
           @if (detected(); as d) {
+            @if (d.frames.length || plan()?.labels) {
+              <div class="msg info">
+                @if (d.frames.length) {
+                  Lấy chi tiết trong {{ d.frames.length }} khung bảng phôi (viền trắng đứt) — ngoài khung đã bỏ.
+                }
+                @if (plan(); as pl) {
+                  @if (pl.labels) {
+                    Số lượng theo nhãn SL dưới chi tiết: gán {{ pl.labelsUsed }}/{{ pl.labels }} nhãn.
+                  }
+                }
+                Tổng <b>{{ totalPieces() }}</b> phôi.
+              </div>
+            }
             @if (d.approxCount) {
               <div class="msg info">
                 {{ d.approxCount }} chi tiết có biên dạng hở / chạm chữ T (viền cam) — vẫn xếp được theo hình bao; nếu đem cắt cần kiểm tra lại nét trong CAD.
@@ -138,8 +170,8 @@
                 <input type="checkbox" [checked]="isOn(p)" (change)="toggle(p)" />
                 <b class="code">{{ p.code }}</b>
                 <span class="dim num">{{ fmt(p.w) }} × {{ fmt(p.h) }}</span>
-                <span class="holes muted small" [title]="p.holes.length + ' lỗ'">{{ p.holes.length ? '◦' + p.holes.length : '' }}</span>
-                <input class="input num q" type="number" min="0" max="999" [value]="qtyOf(p)" (change)="setQty(p, $any($event.target).value)" [disabled]="!isOn(p)" title="Số lượng / bộ" />
+                <span class="holes muted small" [title]="qtySource(p)">{{ isOn(p) && qtySource(p) === 'nhãn SL' ? 'SL' : '' }}</span>
+                <input class="input num q" type="number" min="0" max="999" [value]="qtyOf(p)" (change)="setQty(p, $any($event.target).value)" [disabled]="!isOn(p)" [title]="'Số phôi cần cắt — ' + (qtySource(p) || 'mặc định')" />
               </div>
             }
           </div>
@@ -165,19 +197,30 @@
               </div>
             </div>
           }
-          <div class="grid-3 opts">
-            <div class="field">
-              <label title="Khoảng cách giữa 2 chi tiết">Khe hở</label>
-              <div class="input-unit"><input class="input num" type="number" min="0" [value]="gap()" (change)="gap.set(num($any($event.target).value, 0, 500, 10))" /><span>mm</span></div>
+          <div class="field opts">
+            <label title="Dồn các tấm cuối (ít chi tiết) sang khổ khác nếu tốn ít m² tôn hơn — chỉ chọn khi xưởng có sẵn khổ đó">Khổ phụ cho tấm cuối</label>
+            <div class="seg">
+              <button [class.on]="altPreset() === 'none'" (click)="altPreset.set('none')">Không</button>
+              @for (a of ['1250x2500', '1500x3000']; track a) {
+                @if (a !== preset()) {
+                  <button [class.on]="altPreset() === a" (click)="altPreset.set($any(a))">{{ a.replace('x', ' × ') }}</button>
+                }
+              }
             </div>
+          </div>
+          <div class="grid-2 opts">
             <div class="field">
               <label title="Khoảng cách chi tiết tới mép tôn">Lề tấm</label>
-              <div class="input-unit"><input class="input num" type="number" min="0" [value]="margin()" (change)="margin.set(num($any($event.target).value, 0, 500, 10))" /><span>mm</span></div>
+              <div class="input-unit"><input class="input num" type="number" min="0" [value]="margin()" (change)="margin.set(num($any($event.target).value, 0, 500, 5))" /><span>mm</span></div>
             </div>
             <div class="field">
               <label>Xoay</label>
               <label class="check tall"><input type="checkbox" [checked]="rotate()" (change)="rotate.set($any($event.target).checked)" /> 90°</label>
             </div>
+          </div>
+          <div class="hint">
+            <b>Cắt chung cạnh:</b> chi tiết xếp sát nhau (không khe), cạnh chung chỉ cắt 1 lần. Mỗi chi tiết hụt ~½ bề rộng
+            vết cắt (laser ≈ 0,1 mm) ở cạnh chung — tắt bù vết cắt (kerf) cho các cạnh chung trong CAM.
           </div>
           <div class="result card-box">
             <div>
@@ -186,8 +229,28 @@
                 · sử dụng <b class="big" [class.lo]="stats().util < 0.5">{{ pct(stats().util) }}</b>
               }
             </div>
+            <div class="small">
+              Tổng tôn <b>{{ fmt(stats().totalM2, 2) }} m²</b>
+              @if (stats().mix) {
+                = {{ stats().mix }}
+              }
+            </div>
             @if (stats().sheets > stats().whole) {
-              <div class="muted small">{{ stats().count }} chi tiết đã xếp</div>
+              <div class="muted small">
+                {{ stats().count }} chi tiết đã xếp
+                @if (stats().sheets - stats().whole > 1) {
+                  · không tính tấm cuối: <b>{{ pct(stats().utilNoLast) }}</b>
+                }
+              </div>
+              @if (stats().lowerBound) {
+                <div class="small" [class.ok-txt]="stats().sheets <= stats().lowerBound">
+                  @if (stats().sheets <= stats().lowerBound) {
+                    ✓ Tối ưu: {{ stats().lowerBound }} tấm là ít nhất có thể với khổ / lề này.
+                  } @else {
+                    Tối thiểu theo lý thuyết: {{ stats().lowerBound }} tấm.
+                  }
+                </div>
+              }
             }
             @if (stats().whole) {
               <div class="msg info">
@@ -202,7 +265,20 @@
 
         <!-- 5. xuất -->
         <section>
-          <div class="panel-title">5. Xuất ảnh JPG</div>
+          <div class="panel-title">5. Xuất DXF (cho 2D CutAhead)</div>
+          <div class="hint">
+            Mỗi tấm 1 file DXF (mm, gốc góc dưới trái tấm; đường cắt: layer <b>CUT</b> màu trắng; lỗ tròn = CIRCLE) — <b>cạnh chung đã gộp</b>,
+            biên ngoài xuất dạng LINE (CAM tự nối).
+          </div>
+          <label class="check"><input type="checkbox" [checked]="includeBends()" (change)="includeBends.set($any($event.target).checked)" /><span>Kèm đường gấp (layer <b>BEND</b> màu xanh lá — đặt không cắt trong CAM)</span></label>
+          <div class="row dxf-btns">
+            <button class="btn primary" [disabled]="!stats().sheets || exporting()" (click)="exportDxfZip()">⤓ ZIP DXF ({{ stats().sheets }} tấm)</button>
+            <button class="btn" [disabled]="!stats().sheets" (click)="exportDxfCombined()" title="1 file gộp mọi tấm, có khung + nhãn — để xem / kiểm tra">⤓ DXF gộp</button>
+          </div>
+        </section>
+
+        <section>
+          <div class="panel-title">6. Xuất ảnh JPG</div>
           <div class="field">
             <label>Độ nét</label>
             <div class="seg">
@@ -210,7 +286,13 @@
               <button [class.on]="res() === 1" (click)="res.set(1)">Vừa</button>
               <button [class.on]="res() === 2" (click)="res.set(2)">Cao</button>
             </div>
-            <span class="muted small">{{ fmt(sheet().w * res(), 0) }} × {{ fmt(sheet().h * res(), 0) }} px mỗi tấm</span>
+            <span class="muted small">
+              Từng tấm: {{ fmt(sheet().w * res(), 0) }} × {{ fmt(sheet().h * res(), 0) }} px · ảnh gộp:
+              {{ fmt(layout().W * jpgScale(), 0) }} × {{ fmt(layout().H * jpgScale(), 0) }} px
+            </span>
+            @if (jpgScale() < res() - 1e-9) {
+              <span class="small warn-txt">Ảnh gộp quá lớn nên tự giảm độ nét — muốn nét đủ, dùng "ZIP ảnh từng tấm".</span>
+            }
           </div>
           <div class="field">
             <label>Màu nét</label>
@@ -221,9 +303,12 @@
           </div>
           <label class="check"><input type="checkbox" [checked]="titles()" (change)="titles.set($any($event.target).checked)" /> Ghi tiêu đề từng tấm (số tấm, % sử dụng)</label>
           <label class="check"><input type="checkbox" [checked]="codes()" (change)="codes.set($any($event.target).checked)" /> Ghi mã chi tiết</label>
-          <button class="btn primary go" [disabled]="!stats().sheets || exporting()" (click)="exportJpg()">
-            {{ exporting() ? 'Đang tạo ảnh…' : '⤓ Xuất JPG (' + stats().sheets + ' tấm)' }}
-          </button>
+          <div class="row dxf-btns">
+            <button class="btn primary" [disabled]="!stats().sheets || exporting()" (click)="exportJpg()">
+              {{ exporting() ? 'Đang tạo ảnh…' : '⤓ JPG gộp (' + stats().sheets + ' tấm)' }}
+            </button>
+            <button class="btn" [disabled]="!stats().sheets || exporting()" (click)="exportJpgZip()" title="Mỗi tấm 1 ảnh JPG, đủ độ nét">⤓ ZIP ảnh từng tấm</button>
+          </div>
         </section>
       }
     </aside>

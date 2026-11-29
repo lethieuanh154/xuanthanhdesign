@@ -110,15 +110,38 @@ khổ tôn, xuất **ảnh JPG** các tấm tôn (nền tối, nét trắng, ki�
    Mặc định tự đoán theo tên: `DIM`, `TEXT`, `KHUNG`, `HATCH`, `DEFPOINTS`… → Tắt; `BEND`, `CHAN` → Hiện; layer đang tắt/đóng băng → Tắt.
    **Đơn vị bản vẽ**: Tự động / mm / cm / m / inch. Tự động = theo `$INSUNITS`, nhưng nếu header ghi inch mà bản vẽ
    dài quá 30 m khi đổi (số đo gốc 200…30 000) thì coi là mm — nhiều file template mặc định bị ghi sai inch.
+   **Màu nét** (đè lên layer): mỗi màu chọn *Cắt* / *Gấp* / *Tắt*. Mặc định theo quy ước bản vẽ phôi của xưởng:
+   **trắng = cắt, xanh lá `#00ff00` = gấp** (không cắt, chỉ vẽ; xuất layer `BEND`) — `pathRole()` trong `dxf-import.ts`.
    Kèm *Tỉ lệ ×* (bản vẽ vẽ theo tỉ lệ), *Dung sai* chạm nét (mặc định 0,1 mm), *Nhỏ nhất* (bỏ nhóm < 20 mm: chữ vẽ bằng nét, ký hiệu).
-3. **Chi tiết**: danh sách CT01, CT02… (đánh theo vị trí trên → dưới, trái → phải), số lỗ, số lượng/bộ, *Số bộ*.
+3. **Chi tiết**: danh sách CT01, CT02… (đánh theo vị trí trên → dưới, trái → phải), số lượng, *Nhân ×*.
+   **Bảng phôi** (`geometry/qty-labels.ts`): khung chữ nhật trơn chứa ≥ 2 nhãn `SL` = khung bảng phôi → bỏ khung,
+   **chỉ lấy chi tiết trong khung** (hình chiếu tủ ngoài khung mặc định bỏ). Nhãn `SL:5P` / `SL 10` / `SL=20C` ghi
+   **dưới** chi tiết = tổng số phôi cần cắt → gán 1–1 cho chi tiết gần nhất (ưu tiên chi tiết phía trên nhãn).
+   Không có khung: tiêu đề nhóm `"… ( 20 TỦ)"` / `"… : 5 CÁI"` → chi tiết không nhãn × số bộ nhóm.
+   Sửa tay số lượng / bật tắt đè lên giá trị tự đọc; **↺ Theo bản vẽ** để về lại.
    Bấm vào chi tiết trên bản vẽ để bật/tắt; **Chọn vùng** = kéo khung chỉ lấy chi tiết nằm gọn trong khung (Shift = thêm).
    Viền **xanh** = biên dạng kín; viền **cam** = biên dạng hở / chạm chữ T (vẫn xếp theo hình bao, dùng bao lồi để tính);
    nét **đỏ** = nét lẻ không thuộc chi tiết nào (bị bỏ).
-4. **Khổ tôn** 1250×2500 / 1500×3000 / tuỳ chỉnh, khe hở, lề tấm, cho xoay 90° → số tấm, % sử dụng (theo diện tích tôn thực).
+4. **Khổ tôn** 1250×2500 / 1500×3000 / tuỳ chỉnh, lề tấm (mặc định 5 mm), cho xoay 90° — **luôn cắt chung cạnh**
+   (chi tiết xếp sát nhau, không có khe; cạnh chung cắt 1 lần) → số tấm,
+   % sử dụng (theo diện tích tôn thực), % không tính tấm cuối, và **"✓ Tối ưu"** khi số tấm = cận dưới.
+   Chi tiết chỉ vừa khổ khi bớt lề (ví dụ rộng 1242,4 trên tôn 1250, lề 5) được đặt trước, căn giữa, rồi lấp phần còn lại.
+   **Khổ phụ cho tấm cuối** (Không / khổ còn lại): xếp hết lên khổ chính, rồi thử giữ k tấm đầu và dồn phần còn lại
+   sang khổ phụ (`packMixed`, tối đa 10 lần thử) → chọn phương án **ít m² tôn nhất**; hiện "Tổng tôn … m² = a tấm + b tấm".
+   Chỉ bật khi xưởng có sẵn khổ phụ.
    Cụm cỡ bằng khổ tôn (bản vẽ **đã sắp sẵn**, chi tiết đặt sát nhau dùng chung đường cắt — ví dụ file phôi đưa vào
    2D CutAhead) được đặt nguyên 1 tấm, không xếp lại, không tính %.
-5. **Xuất JPG**: độ nét (0,5 / 1 / 2 px/mm), màu nét trắng hoặc theo bản vẽ, tiêu đề từng tấm, mã chi tiết.
+5. **Xuất DXF (cho 2D CutAhead / CAM laser)** (`geometry/nest-dxf.ts`): **ZIP mỗi tấm 1 file** (R12, mm, gốc (0,0) góc
+   dưới trái tấm, tên `{file}_TamNN_{rong}x{dai}.dxf`) hoặc **DXF gộp** (các tấm cạnh nhau, có khung + nhãn — để xem).
+   Bảng layer riêng `NEST_LAYERS`: **`CUT` trắng (ACI 7)** = cắt; **`BEND` xanh lá (ACI 3)** = đường gấp (mặc định
+   có xuất — đặt layer này không cắt trong CAM); vòng kín gần tròn → `CIRCLE`.
+   **Cắt chung cạnh** (luôn bật): xếp khe 0, các đoạn cắt thẳng hàng chồng nhau được gộp 1 đường (`mergeCollinear`) →
+   cạnh chung cắt 1 lần; biên ngoài xuất dạng `LINE` (CAM tự nối), lỗ vẫn là vòng kín. Mỗi chi tiết hụt ~½ vết cắt
+   ở cạnh chung. Kiểm tra file NHÁP: 11 file, mọi toạ độ trong khổ, 0 đoạn cắt chồng nhau.
+6. **Xuất JPG**: độ nét (0,5 / 1 / 2 px/mm), màu nét trắng hoặc theo bản vẽ, tiêu đề từng tấm, mã chi tiết.
+   **JPG gộp** (mọi tấm 1 ảnh) tự giảm độ nét khi quá ≤ 32 triệu điểm / ≤ 12 000 px mỗi chiều — canvas quá lớn trình
+   duyệt KHÔNG báo lỗi mà ra ảnh đen; sau khi vẽ đọc lại 1 điểm nền, sai → thử lại nhỏ hơn. **ZIP ảnh từng tấm**:
+   mỗi tấm 1 JPG đủ độ nét đã chọn.
    Tên file `{TenDXF}_SapTon_{Rong}x{Dai}_{N}tam.jpg`; nhiều tấm xếp cạnh nhau (tối đa 6 tấm/hàng).
 
 Nhận dạng (`geometry/dxf-import.ts`): bung LINE, ARC, CIRCLE, ELLIPSE, LWPOLYLINE/POLYLINE (bulge), SPLINE, INSERT
@@ -126,7 +149,15 @@ Nhận dạng (`geometry/dxf-import.ts`): bung LINE, ARC, CIRCLE, ELLIPSE, LWPOL
 (khoảng cách đoạn–đoạn ≤ dung sai, nên chạm chữ T / chồng nét / cắt ngang đều thành 1 nhóm) → nhóm nằm gọn trong nhóm
 khác (lỗ, ký hiệu khoá vẽ trong lỗ tay nắm) gộp vào → nhóm ngoài cùng = chi tiết. Biên dạng = vòng kín lớn nhất nếu trùng
 hình bao nhóm, nếu không thì bao lồi; lỗ = vòng kín cấp 1 bên trong. Bỏ qua TEXT, MTEXT, DIMENSION, HATCH, SOLID, paper space.
-Sắp xếp (`geometry/rect-pack.ts`): MaxRects theo hình bao, thử 3 tiêu chí (BSSF/BAF/BL) và giữ phương án ít tấm nhất.
+Sắp xếp (`geometry/rect-pack.ts`): MaxRects theo hình bao. Mỗi tấm thử ~20 chiến lược (5 tiêu chí đặt BSSF / BLSF /
+BAF / BL / CP-bám sát × 5 thứ tự, hoặc chọn tốt nhất từng bước) và giữ cách lấp đầy tấm nhất (chấm theo diện tích và
+theo diện tích^1,3 — ưu tiên chi tiết lớn); so thêm vài chiến lược cố định, lấy phương án ít tấm nhất.
+Cận dưới = max(⌈Σ diện tích / vùng xếp⌉, số chi tiết lớn đôi một không ghép chung được 1 tấm).
+Ví dụ `phôi tủ điện NHÁP.dxf` (31 chi tiết, 250 phôi): 1250×2500 khe 5 → 15 tấm = cận dưới (5 tấm đầu 94%);
+1500×3000 khe 5 → 10 tấm (45,00 m²); **9 tấm 1250×2500 + 3 tấm 1500×3000 → 41,63 m², hiệu suất 89,2%**
+(3 tấm cuối 15 tấm-1250 chỉ chứa 1 cửa 671×1317 vì 2 cửa không chung được tấm 1250; khổ 1500 đặt được 3).
+Thêm **cắt chung cạnh** (khe 0) + khổ phụ 1500×3000 → **11 tấm (6 + 5), 41,25 m², hiệu suất 90%** (92,4% không tính tấm cuối).
+Chạy ~0,1 s (khổ phụ ~0,3 s).
 Đây là xếp theo **hình chữ nhật bao** — không lồng chi tiết vào lỗ / chỗ khuyết của chi tiết khác.
 
 ## Chạy
@@ -192,8 +223,10 @@ src/
    │  ├─ dxf-import.ts          đọc DXF bản vẽ có sẵn → chi tiết (biên dạng + lỗ) cho /sap-ton-dxf
    │  ├─ dwg-import.ts          DwgDatabase (libredwg-web) → cùng dạng dxf-parser
    │  ├─ rect-pack.ts           xếp hình chữ nhật MaxRects (dùng cho /sap-ton-dxf)
+   │  ├─ qty-labels.ts          đọc nhãn SL / tiêu đề nhóm → số lượng phôi
+   │  ├─ nest-dxf.ts            xuất DXF các tấm đã sắp (gộp cạnh chung, lỗ tròn → CIRCLE)
    │  ├─ geometry.spec.ts       unit test (20 test)
-   │  └─ dxf-import.spec.ts     unit test nhập DXF/DWG + MaxRects (13 test)
+   │  └─ dxf-import.spec.ts     unit test nhập DXF/DWG, bảng phôi SL, MaxRects, xuất DXF tấm, màu nét (25 test)
    ├─ pages/                    wizard-page (/cau-hinh), result-page (/don-hang), advanced-page (/nang-cao),
    │                            dxf-nest-page (/sap-ton-dxf)
    ├─ wizard/

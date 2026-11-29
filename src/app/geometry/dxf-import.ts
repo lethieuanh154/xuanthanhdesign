@@ -56,6 +56,35 @@ export interface DxfEntityLike {
   degreeOfSplineCurve?: number;
   is3dPolygonMesh?: boolean;
   isPolyfaceMesh?: boolean;
+  /** TEXT / MTEXT */
+  text?: string;
+  startPoint?: V3;
+  textHeight?: number;
+  height?: number;
+}
+
+/** Chữ trong model space (toạ độ thế giới, mm) — dùng đọc số lượng: tiêu đề nhóm "( 20 TỦ)", nhãn "SL:5P". */
+export interface DrawingText {
+  text: string;
+  x: number;
+  y: number;
+  h: number;
+  layer: string;
+}
+
+/** Bỏ mã định dạng MTEXT ({\fArial|b0;…}, \P, \H2;, \U+1EE6…) → chữ thường. */
+export function cleanMText(s: string): string {
+  return s
+    .replace(/\\U\+([0-9a-fA-F]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\P/g, ' ')
+    .replace(/\\[ACcFfHhQqTtWwp][^;\\{}]*;/g, '')
+    .replace(/\\[LlOoKk]/g, '')
+    .replace(/[{}]/g, '')
+    .replace(/%%[cC]/g, 'Ø')
+    .replace(/%%[dD]/g, '°')
+    .replace(/%%[pP]/g, '±')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export interface DxfDocLike {
@@ -97,6 +126,8 @@ export interface ExplodedDxf {
   headerUnitScale: number;
   /** Ghi chú khi tự đoán đơn vị khác header (ví dụ header ghi inch nhưng kích thước là mm). */
   unitNote: string;
+  /** TEXT / MTEXT ở model space (không lấy chữ trong block). */
+  texts: DrawingText[];
 }
 
 export interface ExplodeOptions {
@@ -144,6 +175,24 @@ export interface DetectOptions {
   tol: number;
   /** Chi tiết có cạnh bao nhỏ hơn giá trị này bị bỏ (chữ vẽ bằng nét, ký hiệu…). */
   minSize: number;
+  /**
+   * Vị trí nhãn số lượng (SL:5P…). Có nhãn → khung bao phải chứa ≥ 2 nhãn mới bị coi là khung bảng phôi
+   * (tránh nhầm hình chiếu mặt tủ — cũng là chữ nhật chứa nhiều thiết bị — thành khung).
+   */
+  frameHints?: Pt[];
+  /**
+   * Vai trò theo MÀU nét (#rrggbb) — đè lên layer: 'show' = đường gấp (không cắt, chỉ vẽ), 'off' = bỏ.
+   * Quy ước xưởng: trắng = cắt, xanh lá = gấp → { '#00ff00': 'show' }.
+   */
+  colorModes?: Readonly<Record<string, 'cut' | 'show' | 'off'>>;
+}
+
+/** Vai trò cuối của 1 nét: màu (nếu đặt 'show' / 'off') đè lên layer. */
+export function pathRole(p: RawPath, opt: Pick<DetectOptions, 'cutLayers' | 'showLayers' | 'colorModes'>): 'cut' | 'show' | 'off' {
+  const lm = opt.cutLayers.has(p.layer) ? 'cut' : opt.showLayers.has(p.layer) ? 'show' : 'off';
+  if (lm === 'off') return 'off';
+  const cm = opt.colorModes?.[p.color];
+  return cm === 'off' ? 'off' : cm === 'show' ? 'show' : lm;
 }
 
 export interface DetectResult {
@@ -152,6 +201,8 @@ export interface DetectResult {
   ignored: Pt[][];
   /** Số chi tiết có biên dạng hở (dùng bao lồi). */
   approxCount: number;
+  /** Khung bao chữ nhật quanh cụm chi tiết (bảng kê phôi) — đã bỏ, chỉ để vẽ. */
+  frames: Pt[][];
 }
 
 // ───────────── ma trận afin 2D: x' = a·x + c·y + e ; y' = b·x + d·y + f ─────────────
@@ -258,6 +309,7 @@ export function explodeDxf(doc: DxfDocLike, opt: ExplodeOptions = {}): ExplodedD
   const paths: RawPath[] = [];
   const skipped: Record<string, number> = {};
   const counts = new Map<string, number>();
+  const texts: DrawingText[] = [];
 
   const layerColor = (name: string): string => hex(layerTable[name]?.color);
   const push = (pts: Pt[], closed: boolean, layer: string, color: string): void => {
@@ -353,8 +405,19 @@ export function explodeDxf(doc: DxfDocLike, opt: ExplodeOptions = {}): ExplodedD
           }
           break;
         }
+        case 'TEXT':
+        case 'MTEXT': {
+          skipped[e.type] = (skipped[e.type] ?? 0) + 1;
+          // chỉ lấy chữ ở model space (chữ trong block là ký hiệu thiết bị, không phải số lượng)
+          const at = e.startPoint ?? e.position;
+          if (depth === 0 && e.text && at) {
+            const p = P(at);
+            texts.push({ text: cleanMText(e.text), x: p.x, y: p.y, h: e.textHeight ?? e.height ?? 0, layer });
+          }
+          break;
+        }
         default:
-          // TEXT, MTEXT, DIMENSION, HATCH, SOLID, POINT… không phải biên dạng cắt
+          // DIMENSION, HATCH, SOLID, POINT… không phải biên dạng cắt
           skipped[e.type] = (skipped[e.type] ?? 0) + 1;
       }
     }
@@ -381,9 +444,14 @@ export function explodeDxf(doc: DxfDocLike, opt: ExplodeOptions = {}): ExplodedD
   const k = unitScale * (opt.scale ?? 1);
   if (k !== 1) {
     for (const p of paths) p.pts = p.pts.map((q) => ({ x: q.x * k, y: q.y * k }));
+    for (const t of texts) {
+      t.x *= k;
+      t.y *= k;
+      t.h *= k;
+    }
     ext = { minX: ext.minX * k, minY: ext.minY * k, maxX: ext.maxX * k, maxY: ext.maxY * k };
   }
-  return { paths, layers, extents: ext, skipped, unitScale, headerUnitScale, unitNote: opt.unitScale === undefined ? guess.note : '' };
+  return { paths, layers, extents: ext, skipped, unitScale, headerUnitScale, unitNote: opt.unitScale === undefined ? guess.note : '', texts };
 }
 
 // ───────────── bước 2: nối nét, dựng cây vòng, tách chi tiết ─────────────
@@ -690,24 +758,48 @@ function buildComp(paths: RawPath[], tol: number): Comp {
  */
 export function detectParts(src: ExplodedDxf, opt: DetectOptions): DetectResult {
   const tol = Math.max(1e-4, opt.tol);
-  const cut = dedupe(src.paths.filter((p) => opt.cutLayers.has(p.layer)));
+  const cut = dedupe(src.paths.filter((p) => pathRole(p, opt) === 'cut'));
   const comps = groupTouching(cut, tol)
     .map((idx) => buildComp(idx.map((i) => cut[i]), tol))
     .sort((a, b) => bboxArea(b.bbox) - bboxArea(a.bbox));
 
-  // nhóm nằm gọn trong nhóm ngoài cùng nhỏ nhất chứa nó → gộp vào
-  const tops: Comp[] = [];
+  // cây chứa: cha = nhóm nhỏ nhất (lớn hơn) chứa trọn nó — khung → chi tiết → lỗ → ký hiệu trong lỗ
+  const roots: Comp[] = [];
+  const done: Comp[] = [];
   for (const c of comps) {
     const center = { x: (c.bbox.minX + c.bbox.maxX) / 2, y: (c.bbox.minY + c.bbox.maxY) / 2 };
+    const area = bboxArea(c.bbox);
     let parent: Comp | null = null;
-    for (const t of tops) {
+    for (const t of done) {
+      if (!bboxInside(c.bbox, t.bbox, tol) || bboxArea(t.bbox) <= area) continue;
       if (t.outlineArea < 0.02 * bboxArea(t.bbox)) continue; // nhóm chỉ là đường thẳng
-      if (!bboxInside(c.bbox, t.bbox, tol) || !pointInPolygon(center, t.outline)) continue;
-      if (!parent || bboxArea(t.bbox) < bboxArea(parent.bbox)) parent = t;
+      if (parent && bboxArea(t.bbox) >= bboxArea(parent.bbox)) continue;
+      if (pointInPolygon(center, t.outline)) parent = t;
     }
     if (parent) parent.children.push(c);
-    else tops.push(c);
+    else roots.push(c);
+    done.push(c);
   }
+
+  // khung bao (chữ nhật trơn vẽ quanh cụm chi tiết, kiểu khung bảng kê phôi) → bỏ khung, lấy các chi tiết bên trong.
+  // Nhận biết: vòng kín chữ nhật, không nét nào khác dính vào, chứa ≥ 2 nhóm con "có cấu trúc"
+  // (nhóm con có lỗ / nét / nhóm con) — lỗ khoét của một tấm thật chỉ là vòng kín đơn.
+  const isFrame = (c: Comp): boolean => {
+    if (!c.exact || c.holes.length || c.cuts.length || c.outlineArea < 0.98 * bboxArea(c.bbox)) return false;
+    const hints = opt.frameHints ?? [];
+    if (hints.length && hints.filter((h) => h.x >= c.bbox.minX && h.x <= c.bbox.maxX && h.y >= c.bbox.minY && h.y <= c.bbox.maxY).length < 2) return false;
+    const structured = c.children.filter((ch) => Math.min(ch.bbox.maxX - ch.bbox.minX, ch.bbox.maxY - ch.bbox.minY) >= opt.minSize && (ch.children.length > 0 || ch.holes.length > 0 || ch.cuts.length > 0));
+    return structured.length >= 2;
+  };
+  const frames: Pt[][] = [];
+  const tops: Comp[] = [];
+  const unwrap = (c: Comp): void => {
+    if (isFrame(c)) {
+      frames.push(c.outline);
+      c.children.forEach(unwrap);
+    } else tops.push(c);
+  };
+  roots.forEach(unwrap);
 
   const ignored: Pt[][] = [];
   const drafts: Comp[] = [];
@@ -725,7 +817,7 @@ export function detectParts(src: ExplodedDxf, opt: DetectOptions): DetectResult 
   // nét layer "Hiện" → chi tiết nhỏ nhất chứa nó
   const showLines = drafts.map(() => [] as { pts: Pt[]; color: string }[]);
   for (const p of src.paths) {
-    if (!opt.showLayers.has(p.layer) || opt.cutLayers.has(p.layer)) continue;
+    if (pathRole(p, opt) !== 'show') continue;
     const b = bboxOfPoints(p.pts);
     const c = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
     let best = -1;
@@ -786,5 +878,5 @@ export function detectParts(src: ExplodedDxf, opt: DetectOptions): DetectResult 
       world: t.bbox,
     };
   });
-  return { parts, ignored, approxCount: parts.filter((p) => !p.outlineExact).length };
+  return { parts, ignored, frames, approxCount: parts.filter((p) => !p.outlineExact).length };
 }

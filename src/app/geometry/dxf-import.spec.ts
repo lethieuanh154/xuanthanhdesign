@@ -19,6 +19,7 @@ import {
   packRects,
   partsToCombinedDxf,
 } from './index';
+import { asCircle, assignQuantities, bboxOfPoints, cleanMText, ImportedPart, mergeCollinear, packMixed, PackSheet, parseGroupCount, parseSlLabel, pathRole, planQty, Pt, sheetToDxf } from './index';
 import { DwgDatabaseLike, dwgDatabaseToDoc, DwgEntityLike } from './dwg-import';
 
 const cat: Catalog = {
@@ -190,6 +191,181 @@ describe('Nhập DXF (dxf-import.ts)', () => {
   });
 });
 
+describe('Bảng phôi: khung bao + nhãn SL (qty-labels.ts)', () => {
+  const text = (s: string, x: number, y: number, h = 40): string[] => ['0', 'TEXT', '8', 'CNC', '10', `${x}`, '20', `${y}`, '30', '0', '40', `${h}`, '1', s];
+  const rect = (x: number, y: number, w: number, h: number): string[] =>
+    ['0', 'LWPOLYLINE', '8', '0', '90', '4', '70', '1', '10', `${x}`, '20', `${y}`, '10', `${x + w}`, '20', `${y}`, '10', `${x + w}`, '20', `${y + h}`, '10', `${x}`, '20', `${y + h}`];
+  const keyOf = (p: { code: string }): string => p.code;
+
+  it('Đọc nhãn SL và tiêu đề nhóm', () => {
+    expect(parseSlLabel('SL:5P')).toBe(5);
+    expect(parseSlLabel('SL 10')).toBe(10);
+    expect(parseSlLabel('sl=20c')).toBe(20);
+    expect(parseSlLabel('TỦ ĐIỆN 02')).toBeNull();
+    expect(parseGroupCount('TỦ ĐIỆN TN KT : 500x400x220 ( 20 TỦ)')).toBe(20);
+    expect(parseGroupCount('TỦ ĐIỆN 02 1400x700x250 : 5 CAI')).toBe(5);
+    expect(parseGroupCount('TỦ ĐIỆN 03 700x500x250 : 5 CÁI')).toBe(5);
+    expect(parseGroupCount('SL:5P')).toBeNull();
+    expect(cleanMText('{\\fTahoma|b0|i0|c0|p34;TỦ ĐIỆN 02 : 5 CAI}')).toBe('TỦ ĐIỆN 02 : 5 CAI');
+  });
+
+  it('Khung chứa nhãn SL bị bỏ, chi tiết trong khung lấy theo SL ghi dưới; hình chiếu ngoài khung bị bỏ', () => {
+    const ents = [
+      rect(0, 0, 2000, 1000), // khung bảng phôi
+      rect(100, 300, 500, 400),
+      circle('0', 350, 500, 20), // tấm A + lỗ
+      rect(800, 300, 500, 400),
+      circle('0', 1050, 500, 20), // tấm B + lỗ
+      text('SL:5P', 300, 250),
+      text('SL:10P', 1000, 250),
+      rect(3000, 300, 500, 400),
+      circle('0', 3250, 500, 20), // hình chiếu tủ ngoài khung, không nhãn
+      text('TỦ ĐIỆN 03 700x500x250 : 5 CÁI', 0, 1100, 100),
+    ];
+    const ex = explodeDxf(parse(dxf([], ents)));
+    expect(ex.texts.length).toBe(3);
+    const hints = ex.texts.filter((t) => parseSlLabel(t.text) !== null);
+    const res = detectParts(ex, { cutLayers: new Set(['0']), showLayers: new Set(), tol: 0.1, minSize: 20, frameHints: hints });
+    expect(res.frames.length).toBe(1);
+    expect(res.parts.map((p) => `${p.w}x${p.h}`)).toEqual(['500x400', '500x400', '500x400']);
+    const plan = assignQuantities(res.parts, ex.texts, keyOf, res.frames.map(bboxOfPoints));
+    const byX = [...res.parts].sort((a, b) => a.world.minX - b.world.minX).map((p) => plan.byPart[keyOf(p)]);
+    expect(byX.map((q) => [q.inFrame, q.label, q.include])).toEqual([
+      [true, 5, true],
+      [true, 10, true],
+      [false, null, false],
+    ]);
+    expect(planQty(byX[1], plan.groups, (g) => g.count)).toBe(10);
+    // đổi số bộ nhóm 5 → 10: SL nhân theo tỉ lệ
+    expect(planQty(byX[1], plan.groups, () => 10)).toBe(20);
+  });
+
+  it('Không có nhãn SL trong khung → không coi là khung (hình chiếu mặt tủ có thiết bị bên trong)', () => {
+    const ents = [rect(0, 0, 2000, 1000), rect(100, 300, 500, 400), circle('0', 350, 500, 20), rect(800, 300, 500, 400), circle('0', 1050, 500, 20), text('SL:5P', 5000, 0)];
+    const ex = explodeDxf(parse(dxf([], ents)));
+    const res = detectParts(ex, { cutLayers: new Set(['0']), showLayers: new Set(), tol: 0.1, minSize: 20, frameHints: ex.texts.filter((t) => parseSlLabel(t.text) !== null) });
+    expect(res.frames.length).toBe(0);
+    expect(res.parts.length).toBe(1);
+  });
+});
+
+describe('Phân loại theo màu nét: trắng = cắt, xanh lá = gấp', () => {
+  // tấm 400×300 viền trắng (BYLAYER, layer 0 trắng) + 2 đường gấp xanh lá (ACI 3) chạm 2 cạnh
+  const ents = [
+    ['0', 'LWPOLYLINE', '8', '0', '90', '4', '70', '1', '10', '0', '20', '0', '10', '400', '20', '0', '10', '400', '20', '300', '10', '0', '20', '300'],
+    ['0', 'LINE', '8', '0', '62', '3', '10', '20', '20', '0', '30', '0', '11', '20', '21', '300', '31', '0'],
+    ['0', 'LINE', '8', '0', '62', '3', '10', '380', '20', '0', '30', '0', '11', '380', '21', '300', '31', '0'],
+  ];
+  const ex = explodeDxf(parse(dxf([], ents)));
+  const base = { cutLayers: new Set(['0']), showLayers: new Set<string>(), tol: 0.1, minSize: 20 };
+
+  it('Không đặt màu: nét xanh bị coi là nét cắt', () => {
+    const q = detectParts(ex, base).parts[0];
+    expect(q.cuts.length).toBe(2);
+    expect(q.lines.length).toBe(0);
+  });
+
+  it('Xanh lá = Gấp: nét xanh thành đường gấp (không cắt), biên vẫn kín', () => {
+    const r = detectParts(ex, { ...base, colorModes: { '#00ff00': 'show' } });
+    expect(r.parts.length).toBe(1);
+    const q = r.parts[0];
+    expect(q.outlineExact).toBe(true);
+    expect(q.cuts.length).toBe(0);
+    expect(q.lines.length).toBe(2);
+    expect(pathRole(ex.paths.find((p) => p.color === '#00ff00')!, { ...base, colorModes: { '#00ff00': 'off' } })).toBe('off');
+  });
+});
+
+describe('Xuất DXF tấm đã sắp (nest-dxf.ts)', () => {
+  const sq = (x: number, y: number, w: number, h: number): Pt[] => [
+    { x, y },
+    { x: x + w, y },
+    { x: x + w, y: y + h },
+    { x, y: y + h },
+  ];
+  const segs = (pts: Pt[]): [Pt, Pt][] => pts.map((p, i) => [p, pts[(i + 1) % pts.length]] as [Pt, Pt]);
+  const part = (id: string, w: number, h: number, holes: Pt[][] = []): ImportedPart => ({
+    id,
+    code: id,
+    layer: '0',
+    w,
+    h,
+    outline: sq(0, 0, w, h),
+    outlineExact: true,
+    holes,
+    holeColors: holes.map(() => '#fff'),
+    cuts: [],
+    lines: [],
+    color: '#fff',
+    area: w * h,
+    world: { minX: 0, minY: 0, maxX: w, maxY: h },
+  });
+  const circlePts = (cx: number, cy: number, r: number, n = 48): Pt[] => Array.from({ length: n }, (_, i) => ({ x: cx + r * Math.cos((2 * Math.PI * i) / n), y: cy + r * Math.sin((2 * Math.PI * i) / n) }));
+
+  it('Gộp cạnh chung: 2 tấm sát nhau → cạnh x=100 chỉ còn 1 đường, cạnh trên/dưới nối liền', () => {
+    const m = mergeCollinear([...segs(sq(0, 0, 100, 50)), ...segs(sq(100, 0, 100, 50))]);
+    expect(m.length).toBe(5);
+    const vertical100 = m.filter(([a, b]) => Math.abs(a.x - 100) < 1e-6 && Math.abs(b.x - 100) < 1e-6);
+    expect(vertical100.length).toBe(1);
+  });
+
+  it('Nhận lỗ tròn rải đa giác → CIRCLE; hình vuông không phải tròn', () => {
+    const c = asCircle(circlePts(50, 60, 11))!;
+    expect(c.r).toBeCloseTo(11, 1);
+    expect(asCircle(sq(0, 0, 10, 10))).toBeNull();
+  });
+
+  it('Xuất 1 tấm: toạ độ trên tấm (gốc dưới trái), xoay 90°, lỗ tròn = CIRCLE; cắt chung cạnh bỏ đường trùng', () => {
+    const A = part('A', 100, 50, [circlePts(20, 25, 5)]);
+    const B = part('B', 100, 50);
+    const parts = new Map([
+      ['A', A],
+      ['B', B],
+    ]);
+    // A ở góc trên trái tấm 1250×2500 (lề 5), B xoay 90° nằm sát bên phải A
+    const sheet: PackSheet = {
+      index: 1,
+      sheetW: 1250,
+      sheetH: 2500,
+      usedArea: 0,
+      placements: [
+        { id: 'A', x: 5, y: 5, w: 100, h: 50, rotated: false },
+        { id: 'B', x: 105, y: 5, w: 50, h: 100, rotated: true },
+      ],
+    };
+    const p = (text: string): { type: string; layer: string; vertices?: Pt[]; center?: Pt }[] =>
+      (new DxfParser().parseSync(text) as unknown as { entities: { type: string; layer: string; vertices?: Pt[]; center?: Pt }[] }).entities;
+
+    const sep = p(sheetToDxf(sheet, parts, { commonLine: false, includeBends: false, sheetFrame: false }));
+    expect(sep.filter((e) => e.type === 'POLYLINE').length).toBe(2);
+    const circ = sep.find((e) => e.type === 'CIRCLE')!;
+    expect(circ.center!.x).toBeCloseTo(25, 1); // 5 + 20
+    expect(circ.center!.y).toBeCloseTo(2500 - 5 - 50 + 25, 1); // Y lên: đáy A ở 2500−55
+    const bxs = sep.filter((e) => e.type === 'POLYLINE')[1].vertices!.map((v) => v.x);
+    expect(Math.min(...bxs)).toBeCloseTo(105, 6);
+    expect(Math.max(...bxs)).toBeCloseTo(155, 6); // B xoay: rộng 50
+
+    const com = p(sheetToDxf(sheet, parts, { commonLine: true, includeBends: false, sheetFrame: false }));
+    const lines = com.filter((e) => e.type === 'LINE');
+    // cạnh x=105 dùng chung đoạn y ∈ [2445, 2495] → chỉ 1 LINE trên đường x=105
+    expect(lines.filter((l) => Math.abs(l.vertices![0].x - 105) < 1e-6 && Math.abs(l.vertices![1].x - 105) < 1e-6).length).toBe(1);
+    expect(com.filter((e) => e.type === 'CIRCLE').length).toBe(1);
+  });
+
+  it('Bảng layer: CUT trắng (7), BEND xanh lá (3); đường gấp ra layer BEND', () => {
+    const P = { ...part('P', 100, 50), lines: [{ pts: [{ x: 10, y: 0 }, { x: 10, y: 50 }], color: '#00ff00' }] };
+    const sheet: PackSheet = { index: 1, sheetW: 1250, sheetH: 2500, usedArea: 0, placements: [{ id: 'P', x: 5, y: 5, w: 100, h: 50, rotated: false }] };
+    const d = new DxfParser().parseSync(sheetToDxf(sheet, new Map([['P', P]]), { commonLine: true, includeBends: true, sheetFrame: false })) as unknown as {
+      tables: { layer: { layers: Record<string, { colorIndex: number }> } };
+      entities: { type: string; layer: string }[];
+    };
+    expect(d.tables.layer.layers['CUT'].colorIndex).toBe(7);
+    expect(d.tables.layer.layers['BEND'].colorIndex).toBe(3);
+    expect(d.entities.filter((e) => e.layer === 'BEND').length).toBe(1);
+    expect(d.entities.filter((e) => e.layer === 'CUT').length).toBe(4); // 4 cạnh biên (LINE)
+  });
+});
+
 describe('Đọc DWG (dwg-import.ts — dữ liệu dạng libredwg-web)', () => {
   const rect = (flag: number, owner = 'M'): DwgEntityLike => ({
     type: 'LWPOLYLINE',
@@ -278,6 +454,48 @@ describe('Xếp hình chữ nhật (rect-pack.ts)', () => {
     expect(p.x).toBeCloseTo(1, 6);
     expect(p.y).toBeCloseTo(2.25, 6);
     expect(r.sheets.map((s) => s.index)).toEqual([1, 2, 3]);
+  });
+
+  it('Chi tiết chỉ vừa khi bớt lề (1242,4 trên tôn 1250, lề 5): đặt trước, phần còn lại của tấm vẫn được lấp', () => {
+    const r = packRects(
+      [
+        { id: 'U', w: 1242.4, h: 1400, qty: 2 },
+        { id: 'nho', w: 500, h: 300, qty: 6 },
+      ],
+      { ...o, gap: 5, margin: 5 },
+    );
+    expect(r.unplaced).toEqual([]);
+    expect(r.sheets.length).toBe(2);
+    for (const s of r.sheets) {
+      const u = s.placements.find((p) => p.id === 'U')!;
+      expect(u.x).toBeCloseTo(3.8, 6); // căn giữa chiều rộng
+      expect(s.whole).toBeUndefined();
+    }
+    // dải 1240 × ~1085 dưới tấm U chứa được cả 6 tấm 500×300 (2 cột × 3 hàng)
+    expect(r.sheets[0].placements.filter((p) => p.id === 'nho').length).toBe(6);
+  });
+
+  it('Cận dưới hình học: 3 tấm lớn không ghép chung được 1 tờ → tối thiểu 3 tấm dù diện tích chỉ cần 2', () => {
+    const r = packRects(
+      [
+        { id: 'a', w: 748, h: 1448.5, qty: 1 },
+        { id: 'b', w: 671.2, h: 1317.4, qty: 1 },
+        { id: 'c', w: 1242.4, h: 1400, qty: 1 },
+      ],
+      { ...o, gap: 5, margin: 5 },
+    );
+    expect(r.lowerBound).toBe(3);
+    expect(r.sheets.length).toBe(3);
+  });
+
+  it('Khổ phụ: 2 cửa 671×1317 không chung được tấm 1250 (2 tấm, 6,25 m²) → 1 tấm 1500×3000 (4,5 m²)', () => {
+    const items = [{ id: 'cua', w: 671.2, h: 1317.4, qty: 2 }];
+    const oo = { ...o, gap: 5, margin: 5 };
+    expect(packMixed(items, oo, null).sheets.length).toBe(2);
+    const m = packMixed(items, oo, { w: 1500, h: 3000 });
+    expect(m.totalArea).toBe(1500 * 3000);
+    expect([m.primary, m.secondary]).toEqual([0, 1]);
+    expect(m.sheets.map((s) => [s.sheetW, s.sheetH, s.placements.length])).toEqual([[1500, 3000, 2]]);
   });
 
   it('Không cho xoay: chi tiết nằm ngang dài hơn khổ rộng bị báo vượt khổ', () => {
