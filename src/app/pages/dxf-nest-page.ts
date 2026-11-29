@@ -11,6 +11,9 @@ import {
   detectParts,
   DxfDocLike,
   explodeDxf,
+  ExplodedDxf,
+  fillGaps,
+  holeRegions,
   ImportedPart,
   packMixed,
   pathRole,
@@ -44,6 +47,37 @@ type SheetPreset = '1250x2500' | '1500x3000' | 'custom';
 const OFF_RE = /(^|[^a-z])(dim|dims|dimension|kich ?thuoc|text|txt|ghi ?chu|hatch|defpoints|title|khung|frame|vport|viewport)([^a-z]|$)/i;
 /** Layer mặc định CHỈ HIỆN (đường chấn). */
 const SHOW_RE = /(bend|chan|gap|fold)/i;
+
+/** Đọc file DWG (LibreDWG WASM) hoặc DXF ASCII. */
+async function readDrawing(f: File): Promise<DxfDocLike> {
+  const head = new TextDecoder('latin1').decode(await f.slice(0, 22).arrayBuffer());
+  if (head.startsWith('AutoCAD Binary DXF')) throw new Error('DXF dạng nhị phân chưa hỗ trợ. Hãy lưu lại DXF dạng ASCII (mặc định của AutoCAD).');
+  const parsed = /^AC10\d\d/.test(head) ? await readDwg(f) : await readDxf(f);
+  if (!parsed?.entities) throw new Error('Không đọc được nội dung bản vẽ.');
+  return parsed;
+}
+
+/** Vai trò layer mặc định: ẩn / kích thước / khung tên → Tắt; chấn → Gấp; còn lại → Cắt. */
+function defaultLayerModes(ex: ExplodedDxf): Record<string, LayerMode> {
+  const modes: Record<string, LayerMode> = {};
+  for (const l of ex.layers) {
+    const n = removeDiacritics(l.name);
+    modes[l.name] = !l.visible || OFF_RE.test(n) ? 'off' : SHOW_RE.test(n) ? 'show' : 'cut';
+  }
+  return modes;
+}
+
+/** Màu mặc định: xanh lá = gấp, còn lại = cắt. */
+function defaultColorModes(ex: ExplodedDxf): Record<string, LayerMode> {
+  return Object.fromEntries([...new Set(ex.paths.map((p) => p.color))].map((c) => [c, c === BEND_COLOR ? 'show' : 'cut']));
+}
+
+/** Vai trò mặc định đầy đủ (dùng cho file chi tiết phụ — không có bảng layer riêng trên giao diện). */
+function defaultRoles(ex: ExplodedDxf): { cutLayers: Set<string>; showLayers: Set<string>; colorModes: Record<string, LayerMode> } {
+  const m = defaultLayerModes(ex);
+  const pick = (mode: LayerMode): Set<string> => new Set(Object.keys(m).filter((k) => m[k] === mode));
+  return { cutLayers: pick('cut'), showLayers: pick('show'), colorModes: defaultColorModes(ex) };
+}
 
 async function readDxf(f: File): Promise<DxfDocLike | null> {
   const { default: DxfParser } = await import('dxf-parser');
@@ -109,6 +143,9 @@ function mainCluster(parts: ImportedPart[]): BBox | null {
   }
   return best.reduce((a, p) => ({ minX: Math.min(a.minX, p.world.minX), minY: Math.min(a.minY, p.world.minY), maxX: Math.max(a.maxX, p.world.maxX), maxY: Math.max(a.maxY, p.world.maxY) }), { ...best[0].world });
 }
+
+/** Khoá chi tiết phụ (file thứ 2) — tiền tố F: để không trùng chi tiết chính. */
+const fillKey = (p: ImportedPart): string => 'F:' + keyOf(p);
 
 /** Khoá ổn định của chi tiết (không đổi khi chỉnh dung sai / layer khác) = vị trí + kích thước trong bản vẽ. */
 const keyOf = (p: ImportedPart): string => `${Math.round(p.world.minX)},${Math.round(p.world.minY)},${Math.round(p.w)},${Math.round(p.h)}`;
@@ -249,9 +286,143 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
     return packMixed(items, o, this.altSheet());
   });
 
+  // ───────────── chi tiết phụ: lấp phôi vụn (lỗ khoét + phần tôn dư) ─────────────
+
+  readonly fillName = signal('');
+  readonly fillError = signal('');
+  readonly fillLoading = signal(false);
+  private readonly fillDoc = signal<DxfDocLike | null>(null);
+  readonly fillIncl = signal<Record<string, boolean>>({});
+  readonly fillQty = signal<Record<string, number>>({});
+  readonly fillHoles = signal(true);
+  readonly fillRemnant = signal(true);
+  /** Khoảng cách chi tiết phụ tới mép lỗ khoét (0 = cắt chung cạnh với mép lỗ). */
+  readonly holeClear = signal(0);
+
+  private readonly fillExploded = computed(() => {
+    const d = this.fillDoc();
+    return d ? explodeDxf(d) : null;
+  });
+
+  private readonly fillDetected = computed(() => {
+    const ex = this.fillExploded();
+    if (!ex) return null;
+    const frameHints = ex.texts.filter((t) => parseSlLabel(t.text) !== null).map((t) => ({ x: t.x, y: t.y }));
+    return detectParts(ex, { ...defaultRoles(ex), tol: this.tol(), minSize: Math.min(this.minSize(), 10), frameHints });
+  });
+
+  /** Chi tiết phụ — mã PH01, PH02… để phân biệt với chi tiết chính. */
+  readonly fillParts = computed(() => (this.fillDetected()?.parts ?? []).map((p) => ({ ...p, code: 'PH' + p.code.slice(2) })));
+
+  private readonly fillPlan = computed(() => {
+    const ex = this.fillExploded(),
+      det = this.fillDetected();
+    return ex && det ? assignQuantities(this.fillParts(), ex.texts, fillKey, det.frames.map(bboxOfPoints)) : null;
+  });
+
+  fillIsOn(p: ImportedPart): boolean {
+    return this.fillIncl()[fillKey(p)] ?? this.fillPlan()?.byPart[fillKey(p)]?.include ?? true;
+  }
+
+  toggleFill(p: ImportedPart): void {
+    const on = this.fillIsOn(p);
+    this.fillIncl.update((o) => ({ ...o, [fillKey(p)]: !on }));
+  }
+
+  fillQtyOf(p: ImportedPart): number {
+    const k = fillKey(p);
+    const pl = this.fillPlan();
+    return Math.max(0, Math.floor(this.fillQty()[k] ?? (pl ? planQty(pl.byPart[k], pl.groups, (g) => g.count) : 1)));
+  }
+
+  setFillQty(p: ImportedPart, v: string): void {
+    const n = Math.max(0, Math.min(9999, Math.floor(Number(v) || 0)));
+    this.fillQty.update((q) => ({ ...q, [fillKey(p)]: n }));
+  }
+
+  private readonly fillItems = computed(() =>
+    this.fillParts()
+      .filter((p) => this.fillIsOn(p))
+      .map((p) => ({ id: fillKey(p), w: p.w, h: p.h, qty: this.fillQtyOf(p) })),
+  );
+
+  /** Mọi chi tiết (chính + phụ) theo khoá — dùng để vẽ, xuất, tính %. */
+  readonly allParts = computed(() => {
+    const m = new Map(this.partsByKey());
+    for (const p of this.fillParts()) m.set(fillKey(p), p);
+    return m;
+  });
+
+  /** Kết quả cuối: tấm đã xếp + chi tiết phụ lấp vào lỗ khoét / phần tôn dư (không mở tấm mới). */
+  readonly final = computed(() => {
+    const base = this.packed();
+    const items = this.fillItems();
+    if (!items.length || (!this.fillHoles() && !this.fillRemnant())) return { ...base, fill: null };
+    const parts = this.allParts();
+    const holes = base.sheets.map((s) => holeRegions(s, parts, 20));
+    const fill = fillGaps(base.sheets, holes, items, {
+      margin: Math.max(0, this.margin()),
+      gap: 0,
+      allowRotate: this.rotate(),
+      holeClearance: Math.max(0, this.holeClear()),
+      useHoles: this.fillHoles(),
+      useRemnant: this.fillRemnant(),
+    });
+    return { ...base, sheets: fill.sheets, fill };
+  });
+
+  /** % sử dụng của một danh sách tấm (tôn thực / diện tích tấm), bỏ tấm sắp sẵn. */
+  private utilOf(sheets: PackSheet[]): number {
+    const map = this.allParts();
+    const list = sheets.filter((s) => !s.whole);
+    const net = list.reduce((a, s) => a + s.placements.reduce((b, pl) => b + (map.get(pl.id)?.area ?? 0), 0), 0);
+    const area = list.reduce((a, s) => a + s.sheetW * s.sheetH, 0);
+    return area ? net / area : 0;
+  }
+
+  readonly fillStats = computed(() => {
+    const f = this.final().fill;
+    if (!f) return null;
+    const total = this.fillItems().reduce((a, it) => a + it.qty, 0);
+    const codes = [...new Set(f.unplaced)].map((k) => this.allParts().get(k)?.code ?? k);
+    return { total, placed: f.inHoles + f.inRemnant, inHoles: f.inHoles, inRemnant: f.inRemnant, unplaced: f.unplaced.length, codes, before: this.utilOf(this.packed().sheets), after: this.utilOf(f.sheets) };
+  });
+
+  clearFill(): void {
+    this.fillDoc.set(null);
+    this.fillName.set('');
+    this.fillError.set('');
+    this.fillIncl.set({});
+    this.fillQty.set({});
+  }
+
+  onPickFill(ev: Event): void {
+    const input = ev.target as HTMLInputElement;
+    const f = input.files?.[0];
+    if (f) void this.loadFill(f);
+    input.value = '';
+  }
+
+  async loadFill(f: File): Promise<void> {
+    this.fillError.set('');
+    this.fillLoading.set(true);
+    try {
+      const doc = await readDrawing(f);
+      if (!explodeDxf(doc).paths.length) throw new Error('Bản vẽ chi tiết phụ không có nét nào trong Model.');
+      this.fillIncl.set({});
+      this.fillQty.set({});
+      this.fillName.set(f.name);
+      this.fillDoc.set(doc);
+    } catch (e) {
+      this.fillError.set(e instanceof Error ? e.message : String(e));
+    } finally {
+      this.fillLoading.set(false);
+    }
+  }
+
   readonly stats = computed(() => {
-    const r = this.packed();
-    const map = this.partsByKey();
+    const r = this.final();
+    const map = this.allParts();
     // tấm đã sắp sẵn trong bản vẽ không tính % (chi tiết dính nhau, không tách được diện tích)
     const nested = r.sheets.filter((sh) => !sh.whole);
     const netOf = (sh: (typeof nested)[number]): number => sh.placements.reduce((b, pl) => b + (map.get(pl.id)?.area ?? 0), 0);
@@ -278,7 +449,7 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
     };
   });
 
-  readonly layout = computed(() => nestLayout(this.packed().sheets.map((s) => ({ w: s.sheetW, h: s.sheetH })), this.titles()));
+  readonly layout = computed(() => nestLayout(this.final().sheets.map((s) => ({ w: s.sheetW, h: s.sheetH })), this.titles()));
 
   private readonly el = viewChild.required<ElementRef<HTMLDivElement>>('stage');
   private readonly ready = signal(false);
@@ -294,7 +465,7 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
       this.detected();
       this.onKeys();
       this.hover();
-      this.packed();
+      this.final();
       this.layout();
       this.codes();
       this.colorMode();
@@ -381,23 +552,15 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
     this.fileName.set(f.name);
     this.fileSize.set(f.size);
     try {
-      const head = new TextDecoder('latin1').decode(await f.slice(0, 22).arrayBuffer());
-      if (head.startsWith('AutoCAD Binary DXF')) throw new Error('DXF dạng nhị phân chưa hỗ trợ. Hãy lưu lại DXF dạng ASCII (mặc định của AutoCAD).');
       await new Promise((r) => setTimeout(r, 20)); // cho giao diện kịp hiện "Đang đọc…"
-      const parsed = /^AC10\d\d/.test(head) ? await readDwg(f) : await readDxf(f);
-      if (!parsed?.entities) throw new Error('Không đọc được nội dung bản vẽ.');
+      const parsed = await readDrawing(f);
       const ex = explodeDxf(parsed);
       if (!ex.paths.length) throw new Error('Bản vẽ không có nét nào trong Model (chỉ có chữ / kích thước, hoặc nằm ở Layout).');
       // chế độ mặc định từng layer
-      const modes: Record<string, LayerMode> = {};
-      for (const l of ex.layers) {
-        const n = removeDiacritics(l.name);
-        modes[l.name] = !l.visible || OFF_RE.test(n) ? 'off' : SHOW_RE.test(n) ? 'show' : 'cut';
-      }
       this.userScale.set(1);
       this.unit.set('auto');
-      this.modes.set(modes);
-      this.colorModes.set(Object.fromEntries([...new Set(ex.paths.map((p) => p.color))].map((c) => [c, c === BEND_COLOR ? 'show' : 'cut'])));
+      this.modes.set(defaultLayerModes(ex));
+      this.colorModes.set(defaultColorModes(ex));
       this.inclOverride.set({});
       this.qty.set({});
       this.view.set('src');
@@ -492,7 +655,7 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
   private refit(): void {
     const cnc = this.cnc;
     if (!cnc) return;
-    if (this.view() === 'nest' && this.packed().sheets.length) {
+    if (this.view() === 'nest' && this.final().sheets.length) {
       const lay = this.layout();
       cnc.fit(lay.W, lay.H, 16);
     } else {
@@ -511,8 +674,8 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
     const c = (ctx as unknown as { _context: CanvasRenderingContext2D })._context;
     const k = this.cnc?.stage.scaleX() ?? 1;
     if (this.view() === 'nest') {
-      const r = this.packed();
-      if (r.sheets.length) drawNest(c, k, r.sheets, this.partsByKey(), this.layout(), { titles: this.titles(), codes: this.codes(), colorMode: this.colorMode(), highlight: this.hover() });
+      const r = this.final();
+      if (r.sheets.length) drawNest(c, k, r.sheets, this.allParts(), this.layout(), { titles: this.titles(), codes: this.codes(), colorMode: this.colorMode(), highlight: this.hover() });
       return;
     }
     const ex = this.exploded(),
@@ -574,7 +737,7 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
 
   /** ZIP: mỗi tấm 1 file DXF, gốc (0,0) ở góc dưới trái tấm — mở từng tấm trong CAM. */
   async exportDxfZip(): Promise<void> {
-    const r = this.packed();
+    const r = this.final();
     if (!r.sheets.length) return;
     this.exporting.set(true);
     try {
@@ -582,7 +745,7 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
       const files: Record<string, Uint8Array> = {};
       const pad = String(r.sheets.length).length;
       for (const s of r.sheets) {
-        files[`${this.baseName()}_Tam${String(s.index).padStart(pad, '0')}_${s.sheetW}x${s.sheetH}.dxf`] = strToU8(sheetToDxf(s, this.partsByKey(), this.dxfOpts()));
+        files[`${this.baseName()}_Tam${String(s.index).padStart(pad, '0')}_${s.sheetW}x${s.sheetH}.dxf`] = strToU8(sheetToDxf(s, this.allParts(), this.dxfOpts()));
       }
       saveBlob(zipSync(files, { level: 6 }) as BlobPart, `${this.baseName()}_SapTon_DXF_${r.sheets.length}tam.zip`, 'application/zip');
     } catch (e) {
@@ -594,9 +757,9 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
 
   /** 1 file DXF gộp mọi tấm (đặt cạnh nhau, có khung + nhãn tấm) — để xem / kiểm tra trong CAD. */
   exportDxfCombined(): void {
-    const r = this.packed();
+    const r = this.final();
     if (!r.sheets.length) return;
-    saveBlob(sheetsToCombinedDxf(r.sheets, this.partsByKey(), this.dxfOpts()), `${this.baseName()}_SapTon_GOP_${r.sheets.length}tam.dxf`, 'application/dxf');
+    saveBlob(sheetsToCombinedDxf(r.sheets, this.allParts(), this.dxfOpts()), `${this.baseName()}_SapTon_GOP_${r.sheets.length}tam.dxf`, 'application/dxf');
   }
 
   /** Số px/mm thực dùng cho ảnh gộp: theo "Độ nét" nhưng không vượt giới hạn an toàn của canvas. */
@@ -622,7 +785,7 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
       const [r0, g0, b0] = c.getImageData(0, 0, 1, 1).data;
       if (Math.abs(r0 - 0x1f) > 3 || Math.abs(g0 - 0x25) > 3 || Math.abs(b0 - 0x2d) > 3) continue; // canvas hỏng (hết bộ nhớ)
       c.scale(k, k);
-      drawNest(c, k, sheets, this.partsByKey(), lay, { titles: this.titles(), codes: this.codes(), colorMode: this.colorMode(), highlight: null, total: this.packed().sheets.length });
+      drawNest(c, k, sheets, this.allParts(), lay, { titles: this.titles(), codes: this.codes(), colorMode: this.colorMode(), highlight: null, total: this.final().sheets.length });
       const blob = await new Promise<Blob | null>((res) => cv.toBlob(res, 'image/jpeg', 0.92));
       cv.width = cv.height = 0; // giải phóng bộ nhớ ngay
       if (blob) return blob;
@@ -631,7 +794,7 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
   }
 
   private sizesTag(): string {
-    const r = this.packed();
+    const r = this.final();
     const s = this.sheet(),
       alt = this.altSheet();
     return r.secondary && alt ? `${r.primary}x${s.w}x${s.h}+${r.secondary}x${alt.w}x${alt.h}` : `${s.w}x${s.h}`;
@@ -639,7 +802,7 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
 
   /** 1 ảnh gộp mọi tấm (độ nét tự giảm nếu quá lớn). */
   async exportJpg(): Promise<void> {
-    const r = this.packed();
+    const r = this.final();
     if (!r.sheets.length) return;
     this.exporting.set(true);
     try {
@@ -654,7 +817,7 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
 
   /** ZIP: mỗi tấm 1 ảnh JPG ở đúng độ nét đã chọn (ảnh nhỏ → luôn vẽ được, nét hơn ảnh gộp). */
   async exportJpgZip(): Promise<void> {
-    const r = this.packed();
+    const r = this.final();
     if (!r.sheets.length) return;
     this.exporting.set(true);
     try {

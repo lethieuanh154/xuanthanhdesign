@@ -14,6 +14,8 @@
  *    (phần dư dồn về 1 tấm để dùng lại).
  */
 
+import type { GapRegion } from './gaps';
+
 export interface PackItem {
   id: string;
   w: number;
@@ -31,6 +33,8 @@ export interface PackPlacement {
   h: number;
   /** Đã xoay 90° ngược chiều kim đồng hồ. */
   rotated: boolean;
+  /** Chi tiết phụ lấp vào phôi vụn (`fillGaps`): 'hole' = trong lỗ khoét, 'remnant' = phần tôn dư. */
+  filler?: 'hole' | 'remnant';
 }
 
 export interface PackSheet {
@@ -337,6 +341,87 @@ export function packRects(items: PackItem[], o: PackOptions): PackResult {
 
   const inflated = [...normal, ...seeds].reduce((a, it) => a + (it.w + o.gap) * (it.h + o.gap), 0);
   return { sheets, unplaced, lowerBound: Math.max(Math.ceil(inflated / (binW * binH) - 1e-9), incompatibleCount(normal, seeds, o)) };
+}
+
+export interface FillOptions {
+  margin: number;
+  gap: number;
+  allowRotate: boolean;
+  /** Khoảng cách tối thiểu từ chi tiết phụ tới mép lỗ khoét (0 = cắt chung cạnh với mép lỗ). */
+  holeClearance: number;
+  useHoles: boolean;
+  useRemnant: boolean;
+}
+
+export interface FillResult {
+  sheets: PackSheet[];
+  /** id chi tiết phụ không còn chỗ (mỗi bản sao 1 lần). */
+  unplaced: string[];
+  inHoles: number;
+  inRemnant: number;
+}
+
+/**
+ * LẤP PHÔI VỤN: đặt chi tiết phụ vào (1) lỗ khoét gần chữ nhật của chi tiết đã xếp (`holes[i]` = vùng của tấm i,
+ * toạ độ tấm, Y xuống) và (2) phần tôn dư còn trống của mỗi tấm. Chi tiết lớn trước; mỗi chi tiết chọn chỗ VỪA KHÍT
+ * NHẤT trên mọi vùng của mọi tấm (BAF — ít diện tích thừa nhất). Không mở tấm mới.
+ */
+export function fillGaps(sheets: PackSheet[], holes: GapRegion[][], items: PackItem[], o: FillOptions): FillResult {
+  const g = o.gap;
+  type Bin = { sheet: number; kind: 'hole' | 'remnant'; bin: MaxRectsBin; ox: number; oy: number };
+  const bins: Bin[] = [];
+  sheets.forEach((s, si) => {
+    if (o.useHoles)
+      for (const h of holes[si] ?? []) {
+        const w = h.w - 2 * o.holeClearance,
+          hh = h.h - 2 * o.holeClearance;
+        if (w > 1 && hh > 1) bins.push({ sheet: si, kind: 'hole', bin: new MaxRectsBin(w + g, hh + g), ox: h.x + o.holeClearance, oy: h.y + o.holeClearance });
+      }
+    if (o.useRemnant && !s.whole) {
+      const W = s.sheetW - 2 * o.margin + g,
+        H = s.sheetH - 2 * o.margin + g;
+      const bin = new MaxRectsBin(W, H);
+      for (const pl of s.placements) {
+        // chi tiết đã xếp (kể cả chi tiết quá khổ đặt bớt lề) → chặn vùng tương ứng
+        const x = Math.max(0, pl.x - o.margin),
+          y = Math.max(0, pl.y - o.margin);
+        const w = Math.min(W, pl.x - o.margin + pl.w + g) - x,
+          hh = Math.min(H, pl.y - o.margin + pl.h + g) - y;
+        if (w > 0 && hh > 0) bin.place({ x, y, w, h: hh });
+      }
+      bins.push({ sheet: si, kind: 'remnant', bin, ox: o.margin, oy: o.margin });
+    }
+  });
+
+  const out = sheets.map((s) => ({ ...s, placements: [...s.placements] }));
+  const flat = items
+    .flatMap((it) => Array.from({ length: Math.max(0, Math.floor(it.qty)) }, () => it))
+    .sort((a, b) => b.w * b.h - a.w * a.h || Math.max(b.w, b.h) - Math.max(a.w, a.h));
+  const unplaced: string[] = [];
+  let inHoles = 0,
+    inRemnant = 0;
+  for (const it of flat) {
+    let best: { b: Bin; f: Fit } | null = null;
+    for (const b of bins) {
+      const f = b.bin.find(it.w + g, it.h + g, o.allowRotate, 'baf');
+      // vừa khít nhất; hoà → ưu tiên lỗ khoét (phôi vụn) trước phần dư
+      if (f && (!best || f.s1 < best.f.s1 - EPS || (Math.abs(f.s1 - best.f.s1) <= EPS && b.kind === 'hole' && best.b.kind !== 'hole'))) best = { b, f };
+    }
+    if (!best) {
+      unplaced.push(it.id);
+      continue;
+    }
+    const { b, f } = best;
+    const w = f.rot ? it.h : it.w,
+      h = f.rot ? it.w : it.h;
+    b.bin.place({ x: f.x, y: f.y, w: w + g, h: h + g });
+    const sh = out[b.sheet];
+    sh.placements.push({ id: it.id, x: b.ox + f.x, y: b.oy + f.y, w, h, rotated: f.rot, filler: b.kind });
+    sh.usedArea += w * h;
+    if (b.kind === 'hole') inHoles++;
+    else inRemnant++;
+  }
+  return { sheets: out, unplaced, inHoles, inRemnant };
 }
 
 export interface MixedResult extends PackResult {

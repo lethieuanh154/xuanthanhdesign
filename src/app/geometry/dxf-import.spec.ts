@@ -19,7 +19,7 @@ import {
   packRects,
   partsToCombinedDxf,
 } from './index';
-import { asCircle, assignQuantities, bboxOfPoints, cleanMText, ImportedPart, mergeCollinear, packMixed, PackSheet, parseGroupCount, parseSlLabel, pathRole, planQty, Pt, sheetToDxf } from './index';
+import { asCircle, assignQuantities, bboxOfPoints, cleanMText, fillGaps, holeRegions, ImportedPart, mergeCollinear, packMixed, PackSheet, parseGroupCount, parseSlLabel, pathRole, planQty, Pt, sheetToDxf } from './index';
 import { DwgDatabaseLike, dwgDatabaseToDoc, DwgEntityLike } from './dwg-import';
 
 const cat: Catalog = {
@@ -273,6 +273,73 @@ describe('Phân loại theo màu nét: trắng = cắt, xanh lá = gấp', () =>
     expect(q.cuts.length).toBe(0);
     expect(q.lines.length).toBe(2);
     expect(pathRole(ex.paths.find((p) => p.color === '#00ff00')!, { ...base, colorModes: { '#00ff00': 'off' } })).toBe('off');
+  });
+});
+
+describe('Lấp phôi vụn (gaps.ts + fillGaps)', () => {
+  const rectPts = (x: number, y: number, w: number, h: number): Pt[] => [
+    { x, y },
+    { x: x + w, y },
+    { x: x + w, y: y + h },
+    { x, y: y + h },
+  ];
+  // cửa 600×1000, lỗ khoét chữ nhật 300×200 (cục bộ x 100–400, y 700–900) + lỗ tròn
+  const door: ImportedPart = {
+    id: 'D',
+    code: 'D',
+    layer: '0',
+    w: 600,
+    h: 1000,
+    outline: rectPts(0, 0, 600, 1000),
+    outlineExact: true,
+    holes: [rectPts(100, 700, 300, 200), Array.from({ length: 32 }, (_, i) => ({ x: 500 + 10 * Math.cos(i / 5), y: 500 + 10 * Math.sin(i / 5) }))],
+    holeColors: ['#fff', '#fff'],
+    cuts: [],
+    lines: [],
+    color: '#fff',
+    area: 600 * 1000 - 300 * 200,
+    world: { minX: 0, minY: 0, maxX: 600, maxY: 1000 },
+  };
+  const parts = new Map([['D', door]]);
+  const sheetOf = (rotated: boolean): PackSheet => ({
+    index: 1,
+    sheetW: 1250,
+    sheetH: 2500,
+    usedArea: 600000,
+    placements: [{ id: 'D', x: 5, y: 5, w: rotated ? 1000 : 600, h: rotated ? 600 : 1000, rotated }],
+  });
+
+  it('holeRegions: chỉ lỗ gần chữ nhật, đúng toạ độ tấm (Y xuống), cả khi chi tiết xoay 90°', () => {
+    expect(holeRegions(sheetOf(false), parts, 20)).toEqual([{ x: 105, y: 105, w: 300, h: 200 }]); // đỉnh lỗ ở y cục bộ 900 → 1000−900
+    expect(holeRegions(sheetOf(true), parts, 20)).toEqual([{ x: 105, y: 205, w: 200, h: 300 }]);
+  });
+
+  it('fillGaps: chi tiết vừa lỗ → vào lỗ; còn lại → phần dư tấm; quá to → không chỗ; không chồng chi tiết chính', () => {
+    const s = sheetOf(false);
+    const r = fillGaps([s], [holeRegions(s, parts, 20)], [
+      { id: 'a', w: 290, h: 190, qty: 1 },
+      { id: 'b', w: 400, h: 300, qty: 2 },
+      { id: 'x', w: 3000, h: 100, qty: 1 },
+    ], { margin: 5, gap: 0, allowRotate: true, holeClearance: 0, useHoles: true, useRemnant: true });
+    expect(r.unplaced).toEqual(['x']);
+    expect([r.inHoles, r.inRemnant]).toEqual([1, 2]);
+    const pl = r.sheets[0].placements;
+    const a = pl.find((p) => p.id === 'a')!;
+    expect(a.filler).toBe('hole');
+    expect(a.x).toBeGreaterThanOrEqual(105);
+    expect(a.x + a.w).toBeLessThanOrEqual(405);
+    for (const b of pl.filter((p) => p.id === 'b')) {
+      expect(b.filler).toBe('remnant');
+      // không đè lên cửa (5..605 × 5..1005)
+      expect(b.x >= 605 - 1e-6 || b.y >= 1005 - 1e-6).toBe(true);
+    }
+    expect(s.placements.length).toBe(1); // không sửa tấm gốc
+  });
+
+  it('Tắt lấp lỗ: chi tiết nhỏ đi vào phần dư', () => {
+    const s = sheetOf(false);
+    const r = fillGaps([s], [holeRegions(s, parts, 20)], [{ id: 'a', w: 290, h: 190, qty: 1 }], { margin: 5, gap: 0, allowRotate: true, holeClearance: 0, useHoles: false, useRemnant: true });
+    expect([r.inHoles, r.inRemnant]).toEqual([0, 1]);
   });
 });
 

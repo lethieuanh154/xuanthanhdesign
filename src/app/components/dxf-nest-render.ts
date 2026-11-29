@@ -8,6 +8,8 @@ import { BBox, DetectResult, ExplodedDxf, ImportedPart, PackSheet, Pt, RawPath }
 export const NEST_BG = '#1f252d';
 /** Đường gấp (chấn) — xanh lá theo quy ước bản vẽ phôi của xưởng. */
 export const BEND_GREEN = '#3ddc5a';
+/** Chi tiết phụ lấp phôi vụn (lỗ khoét / phần tôn dư). */
+export const FILL_CYAN = '#5fd3ff';
 
 export interface NestDrawOpts {
   titles: boolean;
@@ -93,7 +95,8 @@ export function drawNest(
       c.font = `600 ${lay.titleH * 0.55}px Inter, 'Segoe UI', Arial, sans-serif`;
       c.textBaseline = 'alphabetic';
       c.textAlign = 'left';
-      const info = s.whole ? 'sắp sẵn' : `${s.placements.length} chi tiết · ${pct}%`;
+      const nFill = s.placements.filter((p) => p.filler).length;
+      const info = s.whole ? 'sắp sẵn' : `${s.placements.length - nFill} chi tiết${nFill ? ` + ${nFill} phụ` : ''} · ${pct}%`;
       c.fillText(`Tấm ${s.index}/${opts.total ?? sheets.length} · ${sheet.w}×${sheet.h} · ${info}`, o.x, o.y - lay.titleH * 0.3);
     }
     for (const pl of s.placements) {
@@ -116,7 +119,8 @@ export function drawNest(
         c.stroke();
       }
       c.lineWidth = lw;
-      const col = (drawingColor: string): string => (hi ? '#ffd400' : opts.colorMode === 'drawing' ? drawingColor : white);
+      // chi tiết phụ lấp phôi vụn: xanh lơ để phân biệt
+      const col = (drawingColor: string): string => (hi ? '#ffd400' : opts.colorMode === 'drawing' ? drawingColor : pl.filler ? FILL_CYAN : white);
       // biên dạng hở: bao lồi chỉ là hình tính toán, không vẽ — hình thật nằm trong `cuts`
       if (part.outlineExact) {
         c.beginPath();

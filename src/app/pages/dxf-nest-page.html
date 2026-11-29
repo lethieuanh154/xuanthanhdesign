@@ -263,9 +263,74 @@
           </div>
         </section>
 
-        <!-- 5. xuất -->
+        <!-- 5. chi tiết phụ: lấp phôi vụn -->
         <section>
-          <div class="panel-title">5. Xuất DXF (cho 2D CutAhead)</div>
+          <div class="panel-title">
+            5. Chi tiết phụ — lấp phôi vụn
+            @if (fillName()) {
+              <button class="btn sm ghost" (click)="clearFill()">Bỏ</button>
+            }
+          </div>
+          <div class="hint">
+            Nạp bản vẽ các chi tiết nhỏ → tự đặt vào <b>lỗ khoét</b> của chi tiết đã xếp (ô thiết bị, rãnh tay nắm…) và
+            <b>phần tôn dư</b> trên các tấm. Không mở tấm mới. Chi tiết phụ hiện màu xanh lơ.
+          </div>
+          <label class="drop small-drop">
+            <input type="file" accept=".dxf,.dwg" (change)="onPickFill($event)" hidden />
+            @if (fillLoading()) {
+              <span>Đang đọc…</span>
+            } @else if (fillName()) {
+              <span class="mono small">{{ fillName() }}</span>
+              <span class="muted small">bấm để đổi file</span>
+            } @else {
+              <b>Chọn file chi tiết phụ (.DWG / .DXF)</b>
+            }
+          </label>
+          @if (fillError()) {
+            <div class="msg err">{{ fillError() }}</div>
+          }
+          @if (fillParts().length) {
+            <div class="row wrap tools">
+              <label class="check"><input type="checkbox" [checked]="fillHoles()" (change)="fillHoles.set($any($event.target).checked)" /> Vào lỗ khoét</label>
+              <label class="check"><input type="checkbox" [checked]="fillRemnant()" (change)="fillRemnant.set($any($event.target).checked)" /> Vào phần tôn dư</label>
+              <label class="setq" title="Khoảng cách tới mép lỗ khoét (0 = cắt chung cạnh với mép lỗ)">
+                Cách mép lỗ
+                <input class="input num" type="number" min="0" max="50" [value]="holeClear()" (change)="holeClear.set(num($any($event.target).value, 0, 50, 0))" />
+              </label>
+            </div>
+            <div class="plist">
+              @for (p of fillParts(); track p.id) {
+                <div class="pi" [class.off]="!fillIsOn(p)">
+                  <input type="checkbox" [checked]="fillIsOn(p)" (change)="toggleFill(p)" />
+                  <b class="code">{{ p.code }}</b>
+                  <span class="dim num">{{ fmt(p.w) }} × {{ fmt(p.h) }}</span>
+                  <span></span>
+                  <input class="input num q" type="number" min="0" max="9999" [value]="fillQtyOf(p)" (change)="setFillQty(p, $any($event.target).value)" [disabled]="!fillIsOn(p)" title="Số lượng cần cắt" />
+                </div>
+              }
+            </div>
+            @if (fillStats(); as f) {
+              <div class="result card-box">
+                <div>
+                  Đã lấp <b class="big">{{ f.placed }}</b>/{{ f.total }} chi tiết phụ
+                  <span class="muted small">({{ f.inHoles }} vào lỗ khoét, {{ f.inRemnant }} vào phần dư)</span>
+                </div>
+                <div class="small">
+                  Sử dụng tôn: {{ pct(f.before) }} → <b class="ok-txt">{{ pct(f.after) }}</b>
+                </div>
+                @if (f.unplaced) {
+                  <div class="msg warn">{{ f.unplaced }} chi tiết phụ không còn chỗ: {{ f.codes.join(', ') }} — cắt ở tấm khác.</div>
+                }
+              </div>
+            }
+          } @else if (fillName() && !fillLoading()) {
+            <div class="muted small empty">Không tìm thấy chi tiết nào trong file này.</div>
+          }
+        </section>
+
+        <!-- 6. xuất -->
+        <section>
+          <div class="panel-title">6. Xuất DXF (cho 2D CutAhead)</div>
           <div class="hint">
             Mỗi tấm 1 file DXF (mm, gốc góc dưới trái tấm; đường cắt: layer <b>CUT</b> màu trắng; lỗ tròn = CIRCLE) — <b>cạnh chung đã gộp</b>,
             biên ngoài xuất dạng LINE (CAM tự nối).
@@ -278,7 +343,7 @@
         </section>
 
         <section>
-          <div class="panel-title">6. Xuất ảnh JPG</div>
+          <div class="panel-title">7. Xuất ảnh JPG</div>
           <div class="field">
             <label>Độ nét</label>
             <div class="seg">

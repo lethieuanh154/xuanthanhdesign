@@ -16,3 +16,4 @@ export * from './dxf-import';
 export * from './rect-pack';
 export * from './qty-labels';
 export * from './nest-dxf';
+export * from './gaps';

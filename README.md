@@ -131,14 +131,21 @@ khổ tôn, xuất **ảnh JPG** các tấm tôn (nền tối, nét trắng, ki�
    Chỉ bật khi xưởng có sẵn khổ phụ.
    Cụm cỡ bằng khổ tôn (bản vẽ **đã sắp sẵn**, chi tiết đặt sát nhau dùng chung đường cắt — ví dụ file phôi đưa vào
    2D CutAhead) được đặt nguyên 1 tấm, không xếp lại, không tính %.
-5. **Xuất DXF (cho 2D CutAhead / CAM laser)** (`geometry/nest-dxf.ts`): **ZIP mỗi tấm 1 file** (R12, mm, gốc (0,0) góc
+5. **Chi tiết phụ — lấp phôi vụn** (`geometry/gaps.ts` + `fillGaps` trong `rect-pack.ts`): nạp thêm 1 file DWG/DXF các chi
+   tiết nhỏ (số lượng đọc nhãn SL như file chính, sửa được) → đặt vào **lỗ khoét gần chữ nhật** (≥ 95% hình bao, cạnh
+   ≥ 20 mm — ô thiết bị, rãnh tay nắm trên cửa) và **phần tôn dư** của các tấm đã xếp. Chi tiết lớn trước, mỗi chi tiết
+   vào chỗ vừa khít nhất (BAF) trên mọi tấm; **không mở tấm mới** — chi tiết không còn chỗ được liệt kê.
+   Tuỳ chọn: vào lỗ khoét / vào phần dư / cách mép lỗ (0 = cắt chung cạnh với mép lỗ). Chi tiết phụ vẽ màu xanh lơ,
+   mã `PH01…`; DXF gộp cả mép lỗ khoét vào đường cắt chung. Ví dụ NHÁP + 230 chi tiết nhỏ mẫu: lấp 230/230
+   (50 vào lỗ, 180 vào phần dư), sử dụng tôn 79,2% → 83% trên cùng 15 tấm.
+6. **Xuất DXF (cho 2D CutAhead / CAM laser)** (`geometry/nest-dxf.ts`): **ZIP mỗi tấm 1 file** (R12, mm, gốc (0,0) góc
    dưới trái tấm, tên `{file}_TamNN_{rong}x{dai}.dxf`) hoặc **DXF gộp** (các tấm cạnh nhau, có khung + nhãn — để xem).
    Bảng layer riêng `NEST_LAYERS`: **`CUT` trắng (ACI 7)** = cắt; **`BEND` xanh lá (ACI 3)** = đường gấp (mặc định
    có xuất — đặt layer này không cắt trong CAM); vòng kín gần tròn → `CIRCLE`.
    **Cắt chung cạnh** (luôn bật): xếp khe 0, các đoạn cắt thẳng hàng chồng nhau được gộp 1 đường (`mergeCollinear`) →
    cạnh chung cắt 1 lần; biên ngoài xuất dạng `LINE` (CAM tự nối), lỗ vẫn là vòng kín. Mỗi chi tiết hụt ~½ vết cắt
    ở cạnh chung. Kiểm tra file NHÁP: 11 file, mọi toạ độ trong khổ, 0 đoạn cắt chồng nhau.
-6. **Xuất JPG**: độ nét (0,5 / 1 / 2 px/mm), màu nét trắng hoặc theo bản vẽ, tiêu đề từng tấm, mã chi tiết.
+7. **Xuất JPG**: độ nét (0,5 / 1 / 2 px/mm), màu nét trắng hoặc theo bản vẽ, tiêu đề từng tấm, mã chi tiết.
    **JPG gộp** (mọi tấm 1 ảnh) tự giảm độ nét khi quá ≤ 32 triệu điểm / ≤ 12 000 px mỗi chiều — canvas quá lớn trình
    duyệt KHÔNG báo lỗi mà ra ảnh đen; sau khi vẽ đọc lại 1 điểm nền, sai → thử lại nhỏ hơn. **ZIP ảnh từng tấm**:
    mỗi tấm 1 JPG đủ độ nét đã chọn.
@@ -225,8 +232,9 @@ src/
    │  ├─ rect-pack.ts           xếp hình chữ nhật MaxRects (dùng cho /sap-ton-dxf)
    │  ├─ qty-labels.ts          đọc nhãn SL / tiêu đề nhóm → số lượng phôi
    │  ├─ nest-dxf.ts            xuất DXF các tấm đã sắp (gộp cạnh chung, lỗ tròn → CIRCLE)
+   │  ├─ gaps.ts                lỗ khoét chữ nhật trên tấm đã xếp → chỗ lấp chi tiết phụ
    │  ├─ geometry.spec.ts       unit test (20 test)
-   │  └─ dxf-import.spec.ts     unit test nhập DXF/DWG, bảng phôi SL, MaxRects, xuất DXF tấm, màu nét (25 test)
+   │  └─ dxf-import.spec.ts     unit test nhập DXF/DWG, bảng phôi SL, MaxRects, xuất DXF tấm, màu nét, lấp phôi vụn (28 test)
    ├─ pages/                    wizard-page (/cau-hinh), result-page (/don-hang), advanced-page (/nang-cao),
    │                            dxf-nest-page (/sap-ton-dxf)
    ├─ wizard/

@@ -111,7 +111,12 @@ function writeSheet(b: DxfBuilder, sheet: PackSheet, parts: ReadonlyMap<string, 
       if (opt.commonLine) addSegs(shared, outline, true);
       else b.polyline('CUT', { kind: 'poly', pts: outline, closed: true }, 0, 0);
     }
-    for (const h of part.holes) loops(h.map(tf));
+    for (const h of part.holes) {
+      const pts = h.map(tf);
+      // cắt chung cạnh: mép lỗ khoét cũng gộp (chi tiết phụ đặt sát mép lỗ → cạnh trùng chỉ cắt 1 lần)
+      if (opt.commonLine && !asCircle(pts)) addSegs(shared, pts, true);
+      else loops(pts);
+    }
     for (const k of part.cuts) {
       const pts = k.pts.map(tf);
       if (k.closed && !opt.commonLine) loops(pts);
