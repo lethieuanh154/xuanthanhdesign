@@ -112,6 +112,11 @@ khổ tôn, xuất **ảnh JPG** các tấm tôn (nền tối, nét trắng, ki�
    dài quá 30 m khi đổi (số đo gốc 200…30 000) thì coi là mm — nhiều file template mặc định bị ghi sai inch.
    **Màu nét** (đè lên layer): mỗi màu chọn *Cắt* / *Gấp* / *Tắt*. Mặc định theo quy ước bản vẽ phôi của xưởng:
    **trắng = cắt, xanh lá `#00ff00` = gấp** (không cắt, chỉ vẽ; xuất layer `BEND`) — `pathRole()` trong `dxf-import.ts`.
+   **Tự nhận đường gấp** (mặc định bật, `geometry/auto-bend.ts`): bản vẽ quên tô xanh đường gấp → đoạn thẳng nét cắt
+   dài ≥ 15 mm mà **cả 2 bên đều là tôn** (không ở ngoài tấm, không trong lỗ) thì chuyển thành đường gấp. Cách thử:
+   vẽ chi tiết lên lưới ~1 mm, loang từ ngoài vào → ô "ngoài tấm"; lấy mẫu 2 bên đoạn tại 25/50/75 % chiều dài.
+   Biên, hốc, viền lỗ luôn có 1 bên không phải tôn → vẫn là cắt; biên hở (loang tràn vào trong) → không nhận gì.
+   Đường tự nhận vẽ **nét đứt xanh** ở *Bản vẽ gốc*, xanh lá ở *Sắp tôn*, xuất layer `BEND`. Vẫn nên tô xanh trong CAD.
    Kèm *Tỉ lệ ×* (bản vẽ vẽ theo tỉ lệ), *Dung sai* chạm nét (mặc định 0,1 mm), *Nhỏ nhất* (bỏ nhóm < 20 mm: chữ vẽ bằng nét, ký hiệu).
 3. **Chi tiết**: danh sách CT01, CT02… (đánh theo vị trí trên → dưới, trái → phải), số lượng, *Nhân ×*.
    **Bảng phôi** (`geometry/qty-labels.ts`): khung chữ nhật trơn chứa ≥ 2 nhãn `SL` = khung bảng phôi → bỏ khung,
@@ -129,11 +134,28 @@ khổ tôn, xuất **ảnh JPG** các tấm tôn (nền tối, nét trắng, ki�
    **Khổ phụ cho tấm cuối** (Không / khổ còn lại): xếp hết lên khổ chính, rồi thử giữ k tấm đầu và dồn phần còn lại
    sang khổ phụ (`packMixed`, tối đa 10 lần thử) → chọn phương án **ít m² tôn nhất**; hiện "Tổng tôn … m² = a tấm + b tấm".
    Chỉ bật khi xưởng có sẵn khổ phụ.
+   **Dồn phần dư** (`compactSheet`, chạy 1 lần trên phương án cuối): giữ nguyên tập chi tiết mỗi tấm, xếp lại trong dải
+   **thấp nhất** (hoặc **hẹp nhất**) có thể — tìm nhị phân bước 5 mm — để chỗ trống thành 1 hình chữ nhật trọn khổ ngang /
+   dọc, dùng lại được; chỉ nhận nếu ô trống lớn nhất to hơn (không đổi số tấm). `sheetRemnant` = ô trống lớn nhất (sau cả
+   lấp phôi vụn); tab Sắp tôn + JPG khoanh **cam nét đứt "Dư W×H"** (cạnh ≥ 50 mm), bảng tấm ghi *Phần dư lớn nhất*.
    Cụm cỡ bằng khổ tôn (bản vẽ **đã sắp sẵn**, chi tiết đặt sát nhau dùng chung đường cắt — ví dụ file phôi đưa vào
    2D CutAhead) được đặt nguyên 1 tấm, không xếp lại, không tính %.
+   **Đặt chi tiết vào lỗ khoét của chi tiết khác** (part-in-part, `nestInHoles` trong `rect-pack.ts`, bật mặc định): trước
+   khi xếp tấm, chi tiết chính nhỏ được đặt vào lỗ khoét lớn của bản sao chi tiết khác (lớn trước, ô vừa khít nhất); chi
+   tiết chứa + chi tiết trong lỗ thành 1 "cụm" cùng kích thước khi xếp, rồi bung lại (`nested`). Lỗ không chữ nhật (bát
+   giác, tròn…) dùng các **ô chữ nhật tối đại nằm gọn trong lỗ** (`partHoleRects` trong `gaps.ts`: lưới 100 ô theo cạnh
+   dài, giữ ≤ 8 ô từ dẹt ngang tới dẹt dọc, kiểm lại chính xác với đa giác). Khoảng cách tới mép lỗ dùng chung ô "Cách
+   mép lỗ" ở mục 5. Bảng kết quả ghi "(N trong lỗ khoét)".
+   **Ghép cặp lồng chi tiết vát góc / hình thang** (`pairParts` trong `geometry/pair-nest.ts`, bật mặc định): 2 bản sao cùng
+   chi tiết (chiếc 2 xoay 180° hoặc giữ nguyên) trượt sát nhau theo **đường biên thật** tới khi chạm — cạnh vát gài vào
+   nhau, cắt chung cạnh (DXF gộp cạnh xiên trùng). Trượt chính xác: mỗi độ lệch (gióng đỉnh với đỉnh) tính khoảng cách nhỏ
+   nhất = max(mép phải A − mép trái B) trên từng khoảng giữa 2 đỉnh. Dùng cặp nếu hình bao nhỏ hơn ≥ 4% so với 2 hình bao
+   rời; cặp lại ghép đôi tiếp thành chuỗi so le 4, 8, 16 chiếc nếu vẫn lợi. Trang chạy 3 phương án (không ghép / ghép đôi /
+   ghép chuỗi) và giữ phương án **ít m² tôn nhất** (hoà → ít tấm → phần dư tấm cuối lớn hơn). Vị trí xếp có thêm `flip`
+   (xoay 180°). 20 bộ chi tiết vát ngẫu nhiên: 63 → 61 tấm, không bộ nào kém đi.
 5. **Chi tiết phụ — lấp phôi vụn** (`geometry/gaps.ts` + `fillGaps` trong `rect-pack.ts`): nạp thêm 1 file DWG/DXF các chi
-   tiết nhỏ (số lượng đọc nhãn SL như file chính, sửa được) → đặt vào **lỗ khoét gần chữ nhật** (≥ 95% hình bao, cạnh
-   ≥ 20 mm — ô thiết bị, rãnh tay nắm trên cửa) và **phần tôn dư** của các tấm đã xếp. Chi tiết lớn trước, mỗi chi tiết
+   tiết nhỏ (số lượng đọc nhãn SL như file chính, sửa được) → đặt vào **lỗ khoét** (cạnh ≥ 20 mm — ô thiết bị, rãnh
+   tay nắm trên cửa, lỗ bát giác…; lỗ ≥ 95% hình bao dùng cả hình bao, lỗ khác dùng ô chữ nhật nội tiếp) và **phần tôn dư** của các tấm đã xếp. Chi tiết lớn trước, mỗi chi tiết
    vào chỗ vừa khít nhất (BAF) trên mọi tấm; **không mở tấm mới** — chi tiết không còn chỗ được liệt kê.
    Tuỳ chọn: vào lỗ khoét / vào phần dư / cách mép lỗ (0 = cắt chung cạnh với mép lỗ). Chi tiết phụ vẽ màu xanh lơ,
    mã `PH01…`; DXF gộp cả mép lỗ khoét vào đường cắt chung. Ví dụ NHÁP + 230 chi tiết nhỏ mẫu: lấp 230/230
@@ -235,7 +257,8 @@ src/
    │  ├─ rect-pack.ts           xếp hình chữ nhật MaxRects (dùng cho /sap-ton-dxf)
    │  ├─ qty-labels.ts          đọc nhãn SL / tiêu đề nhóm → số lượng phôi
    │  ├─ nest-dxf.ts            xuất DXF các tấm đã sắp (gộp cạnh chung, lỗ tròn → CIRCLE)
-   │  ├─ gaps.ts                lỗ khoét chữ nhật trên tấm đã xếp → chỗ lấp chi tiết phụ
+   │  ├─ gaps.ts                lỗ khoét (ô chữ nhật nội tiếp) → chỗ đặt chi tiết trong lỗ / lấp chi tiết phụ
+   │  ├─ pair-nest.ts           ghép cặp lồng chi tiết vát góc (trượt theo biên thật, xoay 180°)
    │  ├─ geometry.spec.ts       unit test (20 test)
    │  └─ dxf-import.spec.ts     unit test nhập DXF/DWG, bảng phôi SL, MaxRects, xuất DXF tấm, màu nét, lấp phôi vụn (28 test)
    ├─ pages/                    wizard-page (/cau-hinh), result-page (/don-hang), advanced-page (/nang-cao),

@@ -87,6 +87,13 @@
               }
             </div>
             <span class="muted small">Mặc định: trắng = cắt, xanh lá (#00ff00) = gấp.</span>
+            <label class="check">
+              <input type="checkbox" [checked]="autoBend()" (change)="autoBend.set($any($event.target).checked)" />
+              <span>Tự nhận đường gấp vẽ bằng nét trắng (đoạn thẳng giữa tấm, hai bên đều là tôn)</span>
+            </label>
+            @if (autoBend() && autoBendCount()) {
+              <div class="msg warn">Đã tự nhận <b>{{ autoBendCount() }}</b> đường gấp (vẽ <b>nét đứt xanh</b> ở Bản vẽ gốc). Soát lại trước khi xuất — đường gấp không bị cắt.</div>
+            }
           </div>
           <div class="field opts">
             <label>Đơn vị bản vẽ</label>
@@ -218,6 +225,12 @@
               <label class="check tall"><input type="checkbox" [checked]="rotate()" (change)="rotate.set($any($event.target).checked)" /> 90°</label>
             </div>
           </div>
+          <label class="check" title="Chi tiết nhỏ đặt vào lỗ khoét lớn (ô thiết bị, lỗ bát giác…) của chi tiết khác — dùng chung cài đặt 'Cách mép lỗ' ở mục chi tiết phụ">
+            <input type="checkbox" [checked]="nestHoles()" (change)="nestHoles.set($any($event.target).checked)" /> Đặt chi tiết nhỏ vào lỗ khoét của chi tiết lớn
+          </label>
+          <label class="check" title="Hai chi tiết cùng loại (chiếc thứ 2 xoay 180°) trượt sát nhau theo đường biên thật — cạnh vát gài vào nhau, cắt chung cạnh. Chỉ dùng khi tốn ít tôn hơn.">
+            <input type="checkbox" [checked]="pairBevel()" (change)="pairBevel.set($any($event.target).checked)" /> Ghép cặp lồng chi tiết vát góc / hình thang
+          </label>
           <div class="hint">
             <b>Cắt chung cạnh:</b> chi tiết xếp sát nhau (không khe), cạnh chung chỉ cắt 1 lần. Mỗi chi tiết hụt ~½ bề rộng
             vết cắt (laser ≈ 0,1 mm) ở cạnh chung — tắt bù vết cắt (kerf) cho các cạnh chung trong CAM.
@@ -238,6 +251,12 @@
             @if (stats().sheets > stats().whole) {
               <div class="muted small">
                 {{ stats().count }} chi tiết đã xếp
+                @if (stats().inHoles) {
+                  ({{ stats().inHoles }} trong lỗ khoét)
+                }
+                @if (stats().paired) {
+                  ({{ stats().paired }} ghép cặp lồng)
+                }
                 @if (stats().sheets - stats().whole > 1) {
                   · không tính tấm cuối: <b>{{ pct(stats().utilNoLast) }}</b>
                 }
@@ -368,6 +387,7 @@
           </div>
           <label class="check"><input type="checkbox" [checked]="titles()" (change)="titles.set($any($event.target).checked)" /> Ghi tiêu đề từng tấm (số tấm, % sử dụng)</label>
           <label class="check"><input type="checkbox" [checked]="codes()" (change)="codes.set($any($event.target).checked)" /> Ghi mã chi tiết</label>
+          <label class="check"><input type="checkbox" [checked]="showRemnant()" (change)="showRemnant.set($any($event.target).checked)" /> Khoanh phần tôn dư lớn nhất (cam, ghi kích thước)</label>
           <div class="row dxf-btns">
             <button class="btn primary" [disabled]="!stats().sheets || exporting()" (click)="exportJpg()">
               {{ exporting() ? 'Đang tạo ảnh…' : '⤓ JPG gộp (' + stats().sheets + ' tấm)' }}
@@ -420,6 +440,9 @@
               }
             </div>
             <div class="si-sub">{{ fi.count }} chi tiết trên tấm</div>
+            @if (fi.remnant; as rm) {
+              <div class="si-rem">Phần dư lớn nhất: <b>{{ fmt(rm.w, 0) }} × {{ fmt(rm.h, 0) }}</b> mm</div>
+            }
             <div class="si-list">
               @for (r of fi.rows; track r.code) {
                 <div class="si-row" [class.fill]="r.filler">
@@ -443,6 +466,9 @@
             <span><i class="lg approx"></i>biên dạng hở</span>
             <span><i class="lg off"></i>bỏ qua</span>
             <span><i class="lg open"></i>nét lẻ</span>
+            @if (autoBendCount()) {
+              <span><i class="lg auto"></i>gấp tự nhận</span>
+            }
           </div>
         }
       </div>

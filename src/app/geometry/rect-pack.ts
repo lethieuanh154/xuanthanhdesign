@@ -35,6 +35,10 @@ export interface PackPlacement {
   rotated: boolean;
   /** Chi tiết phụ lấp vào phôi vụn (`fillGaps`): 'hole' = trong lỗ khoét, 'remnant' = phần tôn dư. */
   filler?: 'hole' | 'remnant';
+  /** Chi tiết chính đặt trong lỗ khoét của chi tiết khác (`nestInHoles`). */
+  nested?: true;
+  /** Xoay thêm 180° (ghép cặp lồng nhau — `pairParts`); cùng `rotated` = xoay 270°. */
+  flip?: true;
 }
 
 export interface PackSheet {
@@ -373,9 +377,15 @@ export function fillGaps(sheets: PackSheet[], holes: GapRegion[][], items: PackI
   sheets.forEach((s, si) => {
     if (o.useHoles)
       for (const h of holes[si] ?? []) {
-        const w = h.w - 2 * o.holeClearance,
-          hh = h.h - 2 * o.holeClearance;
-        if (w > 1 && hh > 1) bins.push({ sheet: si, kind: 'hole', bin: new MaxRectsBin(w + g, hh + g), ox: h.x + o.holeClearance, oy: h.y + o.holeClearance });
+        const c = o.holeClearance;
+        // ô trống (toạ độ bin, gốc = góc vùng lùi vào c): mỗi ô lùi c khỏi mép lỗ
+        const free = (h.free ?? [h]).map((r) => ({ x: r.x - h.x, y: r.y - h.y, w: r.w - 2 * c + g, h: r.h - 2 * c + g })).filter((r) => r.w - g > 1 && r.h - g > 1);
+        if (!free.length) continue;
+        const bin = new MaxRectsBin(h.w - 2 * c + g, h.h - 2 * c + g);
+        bin.free = free;
+        // chi tiết chính đã nằm sẵn trong lỗ → chặn
+        for (const pl of s.placements) if (pl.nested) bin.place({ x: pl.x - h.x - c, y: pl.y - h.y - c, w: pl.w + g, h: pl.h + g });
+        bins.push({ sheet: si, kind: 'hole', bin, ox: h.x + c, oy: h.y + c });
       }
     if (o.useRemnant && !s.whole) {
       const W = s.sheetW - 2 * o.margin + g,
@@ -439,10 +449,12 @@ export interface MixedResult extends PackResult {
  * `alt` = null → chỉ khổ chính.
  */
 export function packMixed(items: PackItem[], o: PackOptions, alt: { w: number; h: number } | null, maxTries = 10): MixedResult {
+  // phương án cuối: dồn phần dư mỗi tấm thành 1 mảng lớn (không đổi số tấm / tập chi tiết mỗi tấm)
+  const done = (r: MixedResult): MixedResult => ({ ...r, sheets: r.sheets.map((s) => compactSheet(s, o)) });
   const base = packRects(items, o);
   const area1 = o.sheetW * o.sheetH;
   let best: MixedResult = { ...base, totalArea: base.sheets.length * area1, primary: base.sheets.length, secondary: 0 };
-  if (!alt || (alt.w === o.sheetW && alt.h === o.sheetH)) return best;
+  if (!alt || (alt.w === o.sheetW && alt.h === o.sheetH)) return done(best);
   const dims = new Map(items.map((it) => [it.id, it]));
   const n = base.sheets.filter((s) => !s.whole).length;
   const fixed = base.sheets.filter((s) => s.whole); // tấm sắp sẵn giữ nguyên khổ chính
@@ -462,7 +474,241 @@ export function packMixed(items: PackItem[], o: PackOptions, alt: { w: number; h
       best = { sheets, unplaced: base.unplaced, lowerBound: base.lowerBound, totalArea: total, primary: fixed.length + k, secondary: r.sheets.length };
     }
   }
-  return best;
+  return done(best);
+}
+
+// ───────────── phần tôn dư: dồn thành 1 mảng lớn ─────────────
+
+/** Phần tôn dư (toạ độ tấm, Y xuống) — kéo tới mép tôn nếu chạm lề. */
+export interface Remnant {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Bin MaxRects của tấm với mọi chi tiết đã đặt (kể cả chi tiết phụ) — toạ độ vùng xếp. */
+function sheetBin(s: PackSheet, margin: number, gap: number): MaxRectsBin {
+  const W = s.sheetW - 2 * margin + gap,
+    H = s.sheetH - 2 * margin + gap;
+  const bin = new MaxRectsBin(W, H);
+  for (const pl of s.placements) {
+    const x = Math.max(0, pl.x - margin),
+      y = Math.max(0, pl.y - margin);
+    const w = Math.min(W, pl.x - margin + pl.w + gap) - x,
+      h = Math.min(H, pl.y - margin + pl.h + gap) - y;
+    if (w > EPS && h > EPS) bin.place({ x, y, w, h });
+  }
+  return bin;
+}
+
+const largestFree = (bin: MaxRectsBin): Rect | null => bin.free.reduce<Rect | null>((a, r) => (!a || r.w * r.h > a.w * a.h ? r : a), null);
+
+/** Ô trống hình chữ nhật lớn nhất trên tấm (sau khi đã xếp + lấp phôi vụn). null = tấm kín. */
+export function sheetRemnant(s: PackSheet, margin: number, gap = 0): Remnant | null {
+  if (s.whole) return null;
+  const bin = sheetBin(s, margin, gap);
+  const fr = largestFree(bin);
+  if (!fr || fr.w <= gap + EPS || fr.h <= gap + EPS) return null;
+  const x0 = fr.x <= EPS ? 0 : margin + fr.x,
+    y0 = fr.y <= EPS ? 0 : margin + fr.y;
+  const x1 = fr.x + fr.w >= bin.W - EPS ? s.sheetW : margin + fr.x + fr.w - gap,
+    y1 = fr.y + fr.h >= bin.H - EPS ? s.sheetH : margin + fr.y + fr.h - gap;
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+/** Thứ tự thử khi dồn tấm: chiến lược xếp theo thứ tự (rẻ) trước, chọn-tốt-nhất-mỗi-bước sau. */
+const COMPACT_STRATEGIES = [...STRATEGIES.filter((s) => s.order), ...STRATEGIES.filter((s) => !s.order)];
+
+/**
+ * Xếp lại 1 tấm (giữ nguyên tập chi tiết) trong dải thấp nhất / hẹp nhất có thể → phần dư thành 1 hình chữ nhật
+ * trọn chiều ngang (dưới tấm) hoặc trọn chiều dọc (cạnh phải). Chỉ nhận nếu ô trống lớn nhất to hơn bản cũ.
+ * Tấm sắp sẵn / có chi tiết đặt bớt lề → giữ nguyên.
+ */
+export function compactSheet(s: PackSheet, o: PackOptions, step = 5): PackSheet {
+  const m = o.margin,
+    g = o.gap;
+  const so: PackOptions = { ...o, sheetW: s.sheetW, sheetH: s.sheetH };
+  const W = s.sheetW - 2 * m + g,
+    H = s.sheetH - 2 * m + g;
+  if (s.whole || s.placements.length < 2) return s;
+  if (s.placements.some((pl) => pl.filler || pl.nested || pl.x < m - EPS || pl.y < m - EPS || pl.x + pl.w > s.sheetW - m + EPS || pl.y + pl.h > s.sheetH - m + EPS)) return s;
+  const items: Item[] = s.placements.map((pl) => ({ id: pl.id, w: pl.rotated ? pl.h : pl.w, h: pl.rotated ? pl.w : pl.h }));
+  const inflated = items.reduce((a, it) => a + (it.w + g) * (it.h + g), 0);
+  const freeOf = (pls: PackPlacement[]): number => {
+    const r = sheetRemnant({ ...s, placements: pls }, m, g);
+    return r ? r.w * r.h : 0;
+  };
+
+  let best = { pls: s.placements, free: freeOf(s.placements) };
+  for (const dir of ['h', 'w'] as const) {
+    const span = dir === 'h' ? W : H;
+    const ext = Math.max(...s.placements.map((pl) => (dir === 'h' ? pl.y + pl.h : pl.x + pl.w) - m + g));
+    // dải tối thiểu: đủ diện tích, đủ cho chi tiết "dày" nhất
+    const thick = Math.max(...items.map((it) => (o.allowRotate && Math.max(it.w, it.h) + g <= span + EPS ? Math.min(it.w, it.h) : dir === 'h' ? it.h : it.w) + g));
+    let lo = Math.max(Math.ceil(inflated / span) - 1, thick - 1e-3),
+      hi = ext;
+    if (hi - lo <= step) continue;
+    const fits = (L: number): PackPlacement[] | null => {
+      const o2 = dir === 'h' ? { ...so, sheetH: L + 2 * m - g } : { ...so, sheetW: L + 2 * m - g };
+      for (const st of COMPACT_STRATEGIES) {
+        const f = fillSheet(items, o2, st.heu, st.order);
+        if (f.used.length === items.length) return f.placements;
+      }
+      return null;
+    };
+    let found: PackPlacement[] | null = null;
+    while (hi - lo > step) {
+      const mid = Math.floor((lo + hi) / 2);
+      const r = fits(mid);
+      if (r) (hi = mid), (found = r);
+      else lo = mid;
+    }
+    if (found) {
+      const free = freeOf(found);
+      if (free > best.free * (1 + 1e-6)) best = { pls: found, free };
+    }
+  }
+  return best.pls === s.placements ? s : { ...s, placements: best.pls };
+}
+
+// ───────────── chi tiết chính trong lỗ khoét của chi tiết khác (part-in-part) ─────────────
+
+/**
+ * Ô `r` trong toạ độ chi tiết chưa xoay (gốc góc trên trái hình bao, Y xuống; chi tiết `w`×`h`) → toạ độ tấm
+ * theo vị trí `pl`: `flip` xoay 180° ((x, y) → (w − x, h − y)), rồi `rotated` xoay 90° ngược chiều kim đồng hồ
+ * ((x, y) → (y, w − x)).
+ */
+export function localToSheet(pl: { x: number; y: number; rotated: boolean; flip?: boolean }, w: number, h: number, r: Rect): Rect {
+  const q = pl.flip ? { x: w - r.x - r.w, y: h - r.y - r.h, w: r.w, h: r.h } : r;
+  return pl.rotated ? { x: pl.x + q.y, y: pl.y + w - q.x - q.w, w: q.h, h: q.w } : { x: pl.x + q.x, y: pl.y + q.y, w: q.w, h: q.h };
+}
+
+export interface HoleNestOptions {
+  sheetW: number;
+  sheetH: number;
+  gap: number;
+  allowRotate: boolean;
+  /** Khoảng cách tối thiểu tới mép lỗ khoét (0 = cắt chung cạnh với mép lỗ). */
+  clearance: number;
+}
+
+export interface HoleNest {
+  /** Danh sách để xếp: chi tiết chứa chi tiết khác trong lỗ được thay bằng "cụm" (id riêng, cùng kích thước). */
+  items: PackItem[];
+  /** Số chi tiết đã đặt vào lỗ khoét. */
+  count: number;
+  /** Bung cụm sau khi xếp: id gốc + các chi tiết trong lỗ (`nested`). */
+  expand(sheets: PackSheet[]): PackSheet[];
+  /** Đổi id cụm trong danh sách không xếp được về id gốc (kèm chi tiết trong lỗ). */
+  unplaced(ids: string[]): string[];
+}
+
+/**
+ * ĐẶT CHI TIẾT VÀO LỖ KHOÉT CỦA CHI TIẾT KHÁC trước khi xếp tấm. `holes` = id → các lỗ, mỗi lỗ là danh sách ô chữ
+ * nhật (toạ độ chi tiết chưa xoay, Y xuống — xem `partHoleRects`). Chi tiết lớn trước; mỗi chi tiết chọn ô VỪA KHÍT
+ * NHẤT (BAF) trong lỗ của mọi bản sao khác. Chi tiết đã nằm trong lỗ không chứa chi tiết khác, và ngược lại.
+ */
+export function nestInHoles(items: PackItem[], holes: ReadonlyMap<string, Rect[][]>, o: HoleNestOptions): HoleNest {
+  const g = o.gap,
+    c = o.clearance;
+  type Guest = { id: string; x: number; y: number; w: number; h: number; rot: boolean };
+  type HoleBin = { key: string; bin: MaxRectsBin; touched: boolean };
+  type Inst = { id: string; w: number; h: number; guest: boolean; bins: HoleBin[]; guests: Guest[] };
+  const fits = (w: number, h: number): boolean =>
+    w * h < 0.85 * o.sheetW * o.sheetH && // cụm cỡ cả tấm (bản vẽ đã sắp sẵn) → không dùng lỗ
+    ((w <= o.sheetW + EPS && h <= o.sheetH + EPS) || (o.allowRotate && h <= o.sheetW + EPS && w <= o.sheetH + EPS));
+  const inst: Inst[] = items.flatMap((it) => Array.from({ length: Math.max(0, Math.floor(it.qty)) }, () => ({ id: it.id, w: it.w, h: it.h, guest: false, bins: [], guests: [] })));
+  for (const it of inst) {
+    const hs = holes.get(it.id);
+    if (!hs?.length || !fits(it.w, it.h)) continue;
+    hs.forEach((rects, hi) => {
+      const free = rects.map((r) => ({ x: r.x + c, y: r.y + c, w: r.w - 2 * c + g, h: r.h - 2 * c + g })).filter((r) => r.w - g > 1 && r.h - g > 1);
+      if (!free.length) return;
+      const bin = new MaxRectsBin(it.w + g, it.h + g);
+      bin.free = free;
+      it.bins.push({ key: `${it.id}\u0001${hi}`, bin, touched: false });
+    });
+  }
+
+  let count = 0;
+  if (inst.some((it) => it.bins.length)) {
+    const order = inst.map((_, k) => k).sort((a, b) => inst[b].w * inst[b].h - inst[a].w * inst[a].h || Math.max(inst[b].w, inst[b].h) - Math.max(inst[a].w, inst[a].h));
+    for (const gi of order) {
+      const it = inst[gi];
+      if (it.guests.length) continue;
+      let best: { host: Inst; b: HoleBin; f: Fit } | null = null;
+      const seen = new Set<string>(); // lỗ còn trống của các bản sao giống nhau: thử 1 lần
+      for (let k = 0; k < inst.length; k++) {
+        const host = inst[k];
+        if (k === gi || host.guest) continue;
+        for (const b of host.bins) {
+          if (!b.touched) {
+            if (seen.has(b.key)) continue;
+            seen.add(b.key);
+          }
+          const f = b.bin.find(it.w + g, it.h + g, o.allowRotate, 'baf');
+          if (f && (!best || f.s1 < best.f.s1 - EPS)) best = { host, b, f };
+        }
+      }
+      if (!best) continue;
+      const { host, b, f } = best;
+      const w = f.rot ? it.h : it.w,
+        h = f.rot ? it.w : it.h;
+      b.bin.place({ x: f.x, y: f.y, w: w + g, h: h + g });
+      b.touched = true;
+      host.guests.push({ id: it.id, x: f.x, y: f.y, w, h, rot: f.rot });
+      it.guest = true;
+      it.bins = [];
+      count++;
+    }
+  }
+
+  // gom bản sao: chi tiết không chứa gì giữ id gốc; cụm giống hệt nhau chung 1 id
+  const rest = new Map<string, PackItem>();
+  const comps = new Map<string, { id: string; host: string; w: number; h: number; qty: number; guests: Guest[] }>();
+  for (const it of inst) {
+    if (it.guest) continue;
+    if (!it.guests.length) {
+      const r = rest.get(it.id);
+      if (r) r.qty++;
+      else rest.set(it.id, { id: it.id, w: it.w, h: it.h, qty: 1 });
+      continue;
+    }
+    const sig = it.id + '\u0001' + it.guests.map((q) => `${q.id}@${q.x.toFixed(3)},${q.y.toFixed(3)},${+q.rot}`).join('|');
+    const cm = comps.get(sig);
+    if (cm) cm.qty++;
+    else comps.set(sig, { id: `${it.id}\u0001lo${comps.size + 1}`, host: it.id, w: it.w, h: it.h, qty: 1, guests: it.guests });
+  }
+  const byId = new Map([...comps.values()].map((cm) => [cm.id, cm]));
+  return {
+    items: count ? [...rest.values(), ...[...comps.values()].map(({ id, w, h, qty }) => ({ id, w, h, qty }))] : items,
+    count,
+    expand: (sheets) =>
+      sheets.map((s) => {
+        if (!s.placements.some((pl) => byId.has(pl.id))) return s;
+        const placements: PackPlacement[] = [];
+        let usedArea = s.usedArea;
+        for (const pl of s.placements) {
+          const cm = byId.get(pl.id);
+          if (!cm) {
+            placements.push(pl);
+            continue;
+          }
+          placements.push({ ...pl, id: cm.host });
+          for (const q of cm.guests) {
+            // xoay 90° + 90° = 180°: vẫn nằm gọn trong cùng ô → coi như không xoay
+            placements.push({ id: q.id, ...localToSheet(pl, cm.w, cm.h, q), rotated: pl.rotated !== q.rot, nested: true });
+            usedArea += q.w * q.h;
+          }
+        }
+        return { ...s, placements, usedArea };
+      }),
+    unplaced: (ids) => ids.flatMap((id) => {
+      const cm = byId.get(id);
+      return cm ? [cm.host, ...cm.guests.map((q) => q.id)] : [id];
+    }),
+  };
 }
 
 /**

@@ -1,5 +1,9 @@
 import { BBox, Pt } from './types';
 import { bboxOfPoints, polygonArea, tessellate } from './math';
+import { autoBends } from './auto-bend';
+
+/** Đoạn thẳng ngắn hơn (mm) không xét tự nhận đường gấp. */
+const AUTO_BEND_MIN_LEN = 15;
 
 /**
  * NHẬP DXF BẢN VẼ CHI TIẾT → danh sách chi tiết (biên dạng ngoài + lỗ) để sắp tôn.
@@ -157,8 +161,8 @@ export interface ImportedPart {
   holeColors: string[];
   /** Các nét cắt còn lại của chi tiết (biên dạng hở, nét nối chữ T, ký hiệu trong lỗ…). */
   cuts: { pts: Pt[]; closed: boolean; color: string }[];
-  /** Nét layer "Hiện" nằm trong chi tiết (đường chấn…) — chỉ để vẽ, màu mờ. */
-  lines: { pts: Pt[]; color: string }[];
+  /** Nét layer "Hiện" nằm trong chi tiết (đường chấn…) — chỉ để vẽ, màu mờ. `auto` = tự nhận từ nét cắt (auto-bend.ts). */
+  lines: { pts: Pt[]; color: string; auto?: boolean }[];
   color: string;
   /** Diện tích tôn thực ≈ biên dạng − lỗ (mm²). */
   area: number;
@@ -185,6 +189,11 @@ export interface DetectOptions {
    * Quy ước xưởng: trắng = cắt, xanh lá = gấp → { '#00ff00': 'show' }.
    */
   colorModes?: Readonly<Record<string, 'cut' | 'show' | 'off'>>;
+  /**
+   * Tự nhận đường gấp vẽ bằng nét cắt (bản vẽ không tô xanh): đoạn thẳng nằm trong chi tiết mà
+   * hai bên đều là tôn → chuyển sang `lines` (auto). Xem `autoBends` trong auto-bend.ts.
+   */
+  autoBend?: boolean;
 }
 
 /** Vai trò cuối của 1 nét: màu (nếu đặt 'show' / 'off') đè lên layer. */
@@ -724,11 +733,15 @@ function buildComp(paths: RawPath[], tol: number): Comp {
     else open.push(p);
   }
   const { loops: chained, rest } = chainPaths(open, tol);
-  const loops: Loop[] = [...closed, ...chained]
-    .filter((p) => p.pts.length >= 3)
-    .map((p) => ({ pts: p.pts, area: polygonArea(p.pts), bbox: bboxOfPoints(p.pts), color: p.color }))
-    .filter((l) => l.area > 1e-3)
-    .sort((a, b) => b.area - a.area);
+  // vòng "dẹt" (nét vẽ trùng 2 lần A→B→A, đi ra rồi quay lại) không phải lỗ — giữ lại làm nét hở, KHÔNG bỏ
+  const loops: Loop[] = [];
+  for (const p of [...closed, ...chained]) {
+    const area = p.pts.length >= 3 ? polygonArea(p.pts) : 0;
+    const perim = p.pts.reduce((s, q, i) => s + dist(q, p.pts[(i + 1) % p.pts.length]), 0);
+    if (area > 1e-3 && area > 0.5 * tol * perim) loops.push({ pts: p.pts, area, bbox: bboxOfPoints(p.pts), color: p.color });
+    else if (perim > 1e-6) rest.push({ ...p, pts: [...p.pts, p.pts[0]], closed: false });
+  }
+  loops.sort((a, b) => b.area - a.area);
   const allPts = paths.flatMap((p) => p.pts);
   const bbox = bboxOfPoints(allPts);
   // biên dạng thật = vòng kín lớn nhất có hình bao trùng hình bao cả nhóm
@@ -861,7 +874,7 @@ export function detectParts(src: ExplodedDxf, opt: DetectOptions): DetectResult 
       if (holes.some((h) => bboxInside(l.bbox, h.bbox, tol) && loopInside(l.pts, h.pts))) cuts.push({ pts: l.pts, closed: true, color: l.color });
       else holes.push(l);
     }
-    return {
+    const part: ImportedPart = {
       id: `p${i + 1}`,
       code: `CT${String(i + 1).padStart(2, '0')}`,
       layer: t.paths[0].layer,
@@ -877,6 +890,7 @@ export function detectParts(src: ExplodedDxf, opt: DetectOptions): DetectResult 
       area: Math.max(0, t.outlineArea - holes.reduce((s, h) => s + h.area, 0)),
       world: t.bbox,
     };
+    return opt.autoBend ? autoBends(part, { minLen: AUTO_BEND_MIN_LEN }) : part;
   });
   return { parts, ignored, frames, approxCount: parts.filter((p) => !p.outlineExact).length };
 }

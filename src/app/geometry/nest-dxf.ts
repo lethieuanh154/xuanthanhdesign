@@ -34,9 +34,13 @@ export interface NestDxfOptions {
 type Seg = [Pt, Pt];
 
 /** Toạ độ cục bộ chi tiết (Y lên, gốc góc dưới trái hình bao) → toạ độ DXF trên tấm (Y lên, gốc góc dưới trái tấm). */
-function partToSheet(part: ImportedPart, x: number, y: number, rotated: boolean, sheetH: number, ox: number): (p: Pt) => Pt {
+function partToSheet(part: ImportedPart, x: number, y: number, rotated: boolean, sheetH: number, ox: number, flip = false): (p: Pt) => Pt {
   // vị trí xếp (x, y) là góc TRÊN TRÁI theo trục Y xuống — giống khung xem / JPG
-  return rotated ? (p) => ({ x: ox + x + (part.h - p.y), y: sheetH - (y + (part.w - p.x)) }) : (p) => ({ x: ox + x + p.x, y: sheetH - (y + (part.h - p.y)) });
+  const tf = rotated
+    ? (p: Pt): Pt => ({ x: ox + x + (part.h - p.y), y: sheetH - (y + (part.w - p.x)) })
+    : (p: Pt): Pt => ({ x: ox + x + p.x, y: sheetH - (y + (part.h - p.y)) });
+  // xoay 180° trong khung chi tiết (ghép cặp lồng nhau)
+  return flip ? (p) => tf({ x: part.w - p.x, y: part.h - p.y }) : tf;
 }
 
 /** Vòng kín gần như đường tròn đều → { tâm, bán kính }. */
@@ -105,7 +109,7 @@ function writeSheet(b: DxfBuilder, sheet: PackSheet, parts: ReadonlyMap<string, 
   for (const pl of sheet.placements) {
     const part = parts.get(pl.id);
     if (!part) continue;
-    const tf = partToSheet(part, pl.x, pl.y, pl.rotated, H, ox);
+    const tf = partToSheet(part, pl.x, pl.y, pl.rotated, H, ox, pl.flip);
     const outline = part.outline.map(tf);
     if (part.outlineExact) {
       if (opt.commonLine) addSegs(shared, outline, true);

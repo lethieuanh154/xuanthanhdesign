@@ -367,6 +367,10 @@
     color: #7c8792;
     margin: 2px 0 6px;
   }
+  .si-rem {
+    color: #ffa726;
+    margin: -2px 0 6px;
+  }
   .si-list {
     overflow-y: auto;
     min-height: 0;
@@ -447,6 +451,10 @@
     }
     &.approx {
       border-color: #ff9800;
+      border-top-style: dashed;
+    }
+    &.auto {
+      border-color: #3ddc5a;
       border-top-style: dashed;
     }
   }

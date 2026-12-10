@@ -1,4 +1,4 @@
-import { BBox, DetectResult, ExplodedDxf, ImportedPart, PackSheet, Pt, RawPath } from '../geometry';
+import { BBox, DetectResult, ExplodedDxf, ImportedPart, PackSheet, Pt, RawPath, Remnant, sheetRemnant } from '../geometry';
 
 /**
  * Vẽ bằng Canvas 2D thuần — dùng chung cho khung xem (bên trong Konva.Shape) và xuất JPG (canvas ẩn).
@@ -20,6 +20,21 @@ export interface NestDrawOpts {
   highlight?: string | null;
   /** Tổng số tấm của phương án (khi vẽ riêng từng tấm) — mặc định = số tấm đang vẽ. */
   total?: number;
+  /** Có giá trị (lề tôn, mm) → khoanh phần tôn dư lớn nhất mỗi tấm + ghi kích thước. */
+  remnantMargin?: number;
+}
+
+/** Phần dư nhỏ hơn (cạnh ngắn, mm) không khoanh — chỉ là phôi vụn. */
+export const REMNANT_MIN = 50;
+const remnantCache = new WeakMap<PackSheet, { margin: number; r: Remnant | null }>();
+
+/** Phần tôn dư lớn nhất của tấm (cache theo tấm — tính lại khi đổi lề). */
+export function remnantOf(s: PackSheet, margin: number): Remnant | null {
+  const c = remnantCache.get(s);
+  if (c && c.margin === margin) return c.r;
+  const r = sheetRemnant(s, margin, 0);
+  remnantCache.set(s, { margin, r });
+  return r;
 }
 
 export interface NestLayout {
@@ -64,8 +79,9 @@ function polyPath(c: CanvasRenderingContext2D, pts: Pt[], tf: (p: Pt) => Pt, clo
 }
 
 /** Toạ độ cục bộ chi tiết (Y lên) → toạ độ tấm (Y xuống), có xoay 90° ngược chiều kim đồng hồ. */
-function placeTf(part: ImportedPart, x: number, y: number, rotated: boolean): (p: Pt) => Pt {
-  return rotated ? (p) => ({ x: x + (part.h - p.y), y: y + (part.w - p.x) }) : (p) => ({ x: x + p.x, y: y + (part.h - p.y) });
+function placeTf(part: ImportedPart, x: number, y: number, rotated: boolean, flip = false): (p: Pt) => Pt {
+  const tf = rotated ? (p: Pt): Pt => ({ x: x + (part.h - p.y), y: y + (part.w - p.x) }) : (p: Pt): Pt => ({ x: x + p.x, y: y + (part.h - p.y) });
+  return flip ? (p) => tf({ x: part.w - p.x, y: part.h - p.y }) : tf;
 }
 
 export function drawNest(
@@ -99,10 +115,33 @@ export function drawNest(
       const info = s.whole ? 'sắp sẵn' : `${s.placements.length - nFill} chi tiết${nFill ? ` + ${nFill} phụ` : ''} · ${pct}%`;
       c.fillText(`Tấm ${s.index}/${opts.total ?? sheets.length} · ${sheet.w}×${sheet.h} · ${info}`, o.x, o.y - lay.titleH * 0.3);
     }
+    // phần tôn dư lớn nhất — khoanh nét đứt cam + kích thước (để dành ghép chi tiết khác)
+    const rm = opts.remnantMargin !== undefined ? remnantOf(s, opts.remnantMargin) : null;
+    if (rm && Math.min(rm.w, rm.h) >= REMNANT_MIN) {
+      c.fillStyle = 'rgba(255, 167, 38, 0.07)';
+      c.fillRect(o.x + rm.x, o.y + rm.y, rm.w, rm.h);
+      c.strokeStyle = '#ffa726';
+      c.lineWidth = 1.2 * lw;
+      c.setLineDash([10 / k, 6 / k]);
+      c.strokeRect(o.x + rm.x, o.y + rm.y, rm.w, rm.h);
+      c.setLineDash([]);
+      const label = `Dư ${Math.round(rm.w)}×${Math.round(rm.h)}`;
+      const vertical = rm.h > rm.w * 1.5;
+      const fs = Math.min(Math.max(12 / k, 30), (vertical ? rm.w : rm.h) * 0.5, ((vertical ? rm.h : rm.w) / label.length) * 1.6);
+      c.save();
+      c.translate(o.x + rm.x + rm.w / 2, o.y + rm.y + rm.h / 2);
+      if (vertical) c.rotate(-Math.PI / 2);
+      c.fillStyle = '#ffa726';
+      c.font = `700 ${fs}px Inter, 'Segoe UI', Arial, sans-serif`;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(label, 0, 0);
+      c.restore();
+    }
     for (const pl of s.placements) {
       const part = parts.get(pl.id);
       if (!part) continue;
-      const tf = placeTf(part, o.x + pl.x, o.y + pl.y, pl.rotated);
+      const tf = placeTf(part, o.x + pl.x, o.y + pl.y, pl.rotated, pl.flip);
       const hi = opts.highlight === pl.id;
       if (hi) {
         c.beginPath();
@@ -115,7 +154,7 @@ export function drawNest(
       for (const l of part.lines) {
         c.beginPath();
         polyPath(c, l.pts, tf, false);
-        c.strokeStyle = opts.colorMode === 'drawing' ? l.color : BEND_GREEN; // quy ước: gấp = xanh lá
+        c.strokeStyle = opts.colorMode === 'drawing' && !l.auto ? l.color : BEND_GREEN; // quy ước: gấp = xanh lá
         c.stroke();
       }
       c.lineWidth = lw;
@@ -146,7 +185,11 @@ export function drawNest(
         c.font = `700 ${fs}px Inter, 'Segoe UI', Arial, sans-serif`;
         c.textAlign = 'center';
         c.textBaseline = 'middle';
-        c.fillText(part.code, o.x + pl.x + pl.w / 2, o.y + pl.y + pl.h / 2);
+        const cx = pl.x + pl.w / 2;
+        let cy = pl.y + pl.h / 2;
+        // tâm rơi vào chi tiết nằm trong lỗ khoét → dời nhãn lên sát mép trên để khỏi đè
+        if (!pl.nested && s.placements.some((q) => q.nested && cx >= q.x && cx <= q.x + q.w && cy >= q.y && cy <= q.y + q.h)) cy = pl.y + fs * 0.9;
+        c.fillText(part.code, o.x + cx, o.y + cy);
       }
     }
   });
@@ -213,6 +256,17 @@ export function drawSource(
     for (const q of part.cuts) polyPath(c, q.pts, tf, q.closed);
     c.lineWidth = lw;
     c.stroke();
+    // đường gấp tự nhận từ nét trắng — nét đứt xanh để soát
+    const autos = part.lines.filter((l) => l.auto);
+    if (autos.length) {
+      c.beginPath();
+      for (const l of autos) polyPath(c, l.pts, tf, false);
+      c.strokeStyle = hi ? '#ffd400' : BEND_GREEN;
+      c.lineWidth = 1.6 * lw;
+      c.setLineDash([8 / k, 4 / k]);
+      c.stroke();
+      c.setLineDash([]);
+    }
     // mã chi tiết
     const fs = Math.min(13 / k, Math.min(part.w, part.h) / 3);
     if (fs * k >= 6) {

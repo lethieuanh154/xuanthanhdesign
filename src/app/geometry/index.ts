@@ -17,3 +17,5 @@ export * from './rect-pack';
 export * from './qty-labels';
 export * from './nest-dxf';
 export * from './gaps';
+export * from './pair-nest';
+export * from './auto-bend';
