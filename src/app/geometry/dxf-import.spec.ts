@@ -19,7 +19,7 @@ import {
   packRects,
   partsToCombinedDxf,
 } from './index';
-import { asCircle, assignQuantities, bboxOfPoints, cleanMText, compactSheet, fillGaps, sheetRemnant, holeRegions, ImportedPart, localToSheet, mergeCollinear, nestInHoles, packMixed, pairParts, partHoleRects, PackSheet, parseGroupCount, parseSlLabel, pathRole, planQty, Pt, sheetToDxf } from './index';
+import { asCircle, assignQuantities, bboxOfPoints, cleanMText, compactSheet, fillGaps, sheetRemnant, holeRegions, ImportedPart, layersTouchingCut, localToSheet, mergeCollinear, nestInHoles, packMixed, pairParts, partHoleRects, PackSheet, parseGroupCount, parseSlLabel, pathRole, planQty, Pt, sheetToDxf } from './index';
 import { DwgDatabaseLike, dwgDatabaseToDoc, DwgEntityLike } from './dwg-import';
 
 const cat: Catalog = {
@@ -182,6 +182,8 @@ describe('Nhập DXF (dxf-import.ts)', () => {
       // lỗ chữ nhật + vạch nhỏ 10 mm (< ngưỡng 15 mm) giữa tấm
       ...[line('CAT', 100, 100, 300, 100), line('CAT', 300, 100, 300, 150), line('CAT', 300, 150, 100, 150), line('CAT', 100, 150, 100, 100)],
       line('CAT', 50, 200, 60, 200),
+      // vạch dấu chéo 28 mm lơ lửng giữa tấm (≥ ngưỡng) — không chạy hết bề ngang tôn → vẫn là cắt
+      line('CAT', 40, 210, 60, 230),
       // gân / rãnh hẹp 20×220 vẽ bằng 4 LINE vượt góc 5 mm (không thành vòng kín → không phải lỗ) — phải giữ là cắt
       line('CAT', 340, 55, 340, 285),
       line('CAT', 360, 55, 360, 285),
@@ -227,6 +229,35 @@ describe('Nhập DXF (dxf-import.ts)', () => {
     expect(mir.world.minX).toBeCloseTo(-2100, 4);
     expect(mir.world.maxX).toBeCloseTo(-2000, 4);
     expect(res.parts.filter((q) => q.world.minX >= 2999).map((q) => Math.round(q.world.minX))).toEqual(expect.arrayContaining([3000, 3500]));
+  });
+
+  it('Biên dạng nằm một phần trên layer "…DIMS": layer chạm nét cắt được nhận là cắt; polyline vẽ đè các LINE bị bỏ', () => {
+    const poly = (layer: string, pts: number[][]): string[] => ['0', 'LWPOLYLINE', '8', layer, '90', `${pts.length}`, '70', '0', ...pts.flatMap(([x, y]) => ['10', `${x}`, '20', `${y}`])];
+    const ents = [
+      line('CNC', 0, 0, 300, 0),
+      line('CNC', 300, 0, 300, 140),
+      line('CNC', 300, 140, 288, 145),
+      line('CNC', 288, 145, 300, 150),
+      line('CNC', 300, 150, 300, 200),
+      line('CNC', 300, 200, 0, 200),
+      line('CNC', 0, 200, 0, 105),
+      line('CNC', 0, 95, 0, 0),
+      line('SF_4_DIMS', 0, 105, 12, 100), // rãnh thoát gấp lấp khe hở mép trái
+      line('SF_4_DIMS', 12, 100, 0, 95),
+      poly('SF_4_DIMS', [[300, 140], [288, 145], [300, 150]]), // vẽ đè chữ V bên phải
+      line('SF_4_DIMS', 100, 300, 150, 300),
+      line('DIM2', 0, 220, 300, 220),
+    ];
+    const ex = explodeDxf(parse(dxf([], ents)));
+    const promo = layersTouchingCut(ex.paths, new Set(['CNC']), new Set(['SF_4_DIMS', 'DIM2']), 0.5);
+    expect([...promo]).toEqual(['SF_4_DIMS']);
+    const only = detectParts(ex, { cutLayers: new Set(['CNC']), showLayers: new Set(), tol: 0.1, minSize: 20 });
+    expect(only.parts[0].outlineExact).toBe(false);
+    const res = detectParts(ex, { cutLayers: new Set(['CNC', 'SF_4_DIMS']), showLayers: new Set(), tol: 0.1, minSize: 20 });
+    expect(res.parts.length).toBe(1);
+    expect(res.parts[0].outlineExact).toBe(true);
+    expect(res.parts[0].outline.length).toBe(10);
+    expect(res.parts[0].cuts.length).toBe(0);
   });
 
   it('$INSUNITS = inch → nhân 25,4; tỉ lệ người dùng nhân thêm', () => {

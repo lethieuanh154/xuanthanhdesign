@@ -165,11 +165,31 @@ export function autoBends(part: ImportedPart, opt: AutoBendOptions): ImportedPar
     }
     return false;
   };
+  /** Đoạn tôn trống nối tiếp đầu mút theo hướng (dx, dy) tới nét / ngoài tấm đầu tiên (bỏ qua ô nét của chính nó). */
+  const freeRun = (p: Pt, dx: number, dy: number): number => {
+    const step = cell * 0.5;
+    let free = 0;
+    for (let k = 0; k < 2 * (nx + ny); k++) {
+      const cx = ix(p.x + dx * k * step),
+        cy = iy(p.y + dy * k * step);
+      if (cx < 0 || cy < 0 || cx >= nx || cy >= ny) return free;
+      const v = g[cy * nx + cx];
+      if (v === WALL) {
+        if (free > 0) return free;
+        continue;
+      }
+      if (v === OUT) return free;
+      free += step;
+    }
+    return free;
+  };
   const isBend = (a: Pt, b: Pt): boolean => {
     const L = segLen(a, b);
     if (L < opt.minLen) return false;
     const ux = (b.x - a.x) / L,
       uy = (b.y - a.y) / L;
+    // đường gấp chạy gần hết bề ngang tôn theo hướng của nó; vạch dấu ngắn lơ lửng giữa tấm → không phải gấp
+    if (freeRun(a, -ux, -uy) + freeRun(b, ux, uy) > L) return false;
     let ok = 0;
     for (const t of [0.25, 0.5, 0.75]) {
       const p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };

@@ -204,6 +204,51 @@ export function pathRole(p: RawPath, opt: Pick<DetectOptions, 'cutLayers' | 'sho
   return cm === 'off' ? 'off' : cm === 'show' ? 'show' : lm;
 }
 
+/**
+ * Layer bị tắt theo tên (kích thước…) nhưng thật ra chứa biên dạng — vd. block chi tiết chèn trên layer
+ * "SF_4_DIMS": nét trong block ở layer "0" thừa hưởng layer của INSERT. Nhận biết: ≥ 50% nét của layer
+ * có đầu mút (vòng kín: đỉnh) nằm trên nét của layer cắt.
+ */
+export function layersTouchingCut(paths: RawPath[], cutLayers: Set<string>, candidates: Set<string>, tol: number): Set<string> {
+  const out = new Set<string>();
+  if (!candidates.size) return out;
+  const cell = 50;
+  const grid = new Map<string, [Pt, Pt][]>();
+  for (const p of paths) {
+    if (!cutLayers.has(p.layer)) continue;
+    const n = p.pts.length;
+    for (let k = 0; k < (p.closed ? n : n - 1); k++) {
+      const a = p.pts[k],
+        b = p.pts[(k + 1) % n];
+      for (let cx = Math.floor((Math.min(a.x, b.x) - tol) / cell); cx <= Math.floor((Math.max(a.x, b.x) + tol) / cell); cx++)
+        for (let cy = Math.floor((Math.min(a.y, b.y) - tol) / cell); cy <= Math.floor((Math.max(a.y, b.y) + tol) / cell); cy++) {
+          const key = `${cx}|${cy}`;
+          const g = grid.get(key);
+          if (g) g.push([a, b]);
+          else grid.set(key, [[a, b]]);
+        }
+    }
+  }
+  const onCut = (q: Pt): boolean =>
+    (grid.get(`${Math.floor(q.x / cell)}|${Math.floor(q.y / cell)}`) ?? []).some(([a, b]) => {
+      const dx = b.x - a.x,
+        dy = b.y - a.y,
+        L = dx * dx + dy * dy;
+      const t = L > 0 ? Math.max(0, Math.min(1, ((q.x - a.x) * dx + (q.y - a.y) * dy) / L)) : 0;
+      return Math.hypot(q.x - a.x - t * dx, q.y - a.y - t * dy) <= tol;
+    });
+  const stat = new Map<string, [number, number]>();
+  for (const p of paths) {
+    if (!candidates.has(p.layer) || !p.pts.length) continue;
+    const s = stat.get(p.layer) ?? [0, 0];
+    s[0]++;
+    if ((p.closed ? p.pts : [p.pts[0], p.pts[p.pts.length - 1]]).some(onCut)) s[1]++;
+    stat.set(p.layer, s);
+  }
+  for (const [l, [n, hit]] of stat) if (hit >= 0.5 * n) out.add(l);
+  return out;
+}
+
 export interface DetectResult {
   parts: ImportedPart[];
   /** Nét trên layer cắt bị bỏ: nhóm quá nhỏ hoặc chỉ là đường thẳng lẻ (toạ độ thế giới). */
@@ -467,17 +512,23 @@ export function explodeDxf(doc: DxfDocLike, opt: ExplodeOptions = {}): ExplodedD
 
 const dist = (a: Pt, b: Pt): number => Math.hypot(a.x - b.x, a.y - b.y);
 
-/** Bỏ nét trùng nhau hoàn toàn (vẽ đè 2 lần — rất hay gặp, làm hỏng việc nối nét). */
+/**
+ * Bỏ nét trùng (vẽ đè 2 lần — rất hay gặp, làm hỏng việc nối nét): nét có MỌI đoạn đã nằm trong nét
+ * giữ trước đó — kể cả polyline vẽ đè lên các LINE rời (block chèn 2 lần trên 2 layer).
+ */
 function dedupe(paths: RawPath[]): RawPath[] {
   const seen = new Set<string>();
   const out: RawPath[] = [];
   for (const p of paths) {
-    const fwd = p.pts.map((q) => `${Math.round(q.x * 100)},${Math.round(q.y * 100)}`);
-    const a = fwd.join(';');
-    const b = [...fwd].reverse().join(';');
-    const key = (p.closed ? 'c' : 'o') + (a < b ? a : b);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const k = p.pts.map((q) => `${Math.round(q.x * 100)},${Math.round(q.y * 100)}`);
+    const segs: string[] = [];
+    for (let i = 0; i < (p.closed ? k.length : k.length - 1); i++) {
+      const a = k[i],
+        b = k[(i + 1) % k.length];
+      if (a !== b) segs.push(a < b ? `${a};${b}` : `${b};${a}`);
+    }
+    if (segs.length && segs.every((s) => seen.has(s))) continue;
+    for (const s of segs) seen.add(s);
     out.push(p);
   }
   return out;
@@ -732,7 +783,15 @@ function buildComp(paths: RawPath[], tol: number): Comp {
     else if (p.pts.length > 2 && dist(p.pts[0], p.pts[p.pts.length - 1]) <= tol) closed.push({ ...p, pts: p.pts.slice(0, -1), closed: true });
     else open.push(p);
   }
-  const { loops: chained, rest } = chainPaths(open, tol);
+  // nối nét layer chính (nhiều nét nhất) trước, phần dư mới nối chung với layer khác — nét layer phụ
+  // vẽ đè/rẽ nhánh ở đỉnh không làm lạc vòng biên dạng
+  const cnt = new Map<string, number>();
+  for (const p of open) cnt.set(p.layer, (cnt.get(p.layer) ?? 0) + 1);
+  const main = [...cnt].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const first = chainPaths(cnt.size > 1 ? open.filter((p) => p.layer === main) : open, tol);
+  const second = cnt.size > 1 ? chainPaths([...first.rest, ...open.filter((p) => p.layer !== main)], tol) : { loops: [], rest: first.rest };
+  const chained = [...first.loops, ...second.loops];
+  const rest = second.rest;
   // vòng "dẹt" (nét vẽ trùng 2 lần A→B→A, đi ra rồi quay lại) không phải lỗ — giữ lại làm nét hở, KHÔNG bỏ
   const loops: Loop[] = [];
   for (const p of [...closed, ...chained]) {

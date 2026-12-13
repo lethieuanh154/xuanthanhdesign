@@ -17,6 +17,7 @@ import {
   holeRegions,
   GapRegion,
   ImportedPart,
+  layersTouchingCut,
   nestInHoles,
   packMixed,
   PairNest,
@@ -73,6 +74,10 @@ function defaultLayerModes(ex: ExplodedDxf): Record<string, LayerMode> {
     const n = removeDiacritics(l.name);
     modes[l.name] = !l.visible || OFF_RE.test(n) ? 'off' : SHOW_RE.test(n) ? 'show' : 'cut';
   }
+  // layer tắt theo tên nhưng nét dính vào biên dạng cắt → là nét cắt (block chi tiết chèn trên layer "…DIMS")
+  const cut = new Set(Object.keys(modes).filter((k) => modes[k] === 'cut'));
+  const byName = new Set(ex.layers.filter((l) => l.visible && modes[l.name] === 'off').map((l) => l.name));
+  for (const l of layersTouchingCut(ex.paths, cut, byName, 0.5)) modes[l] = 'cut';
   return modes;
 }
 
