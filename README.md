@@ -17,6 +17,8 @@ Giao diện nhiều panel cũ vẫn còn, đổi tên thành **Chế độ nâng
 | `/cau-hinh/:id` | **Wizard View** — 8 bước, có nút **Detail View ↗** mở cùng đơn ở giao diện đầy đủ | Người bán hàng |
 | `/don-hang/:id` | Trang Kết quả: bản vẽ PDF, ZIP DXF / tải lẻ, **DXF gộp**, BOM **XLSX + CSV**, báo giá; **sắp tôn** (số tấm, % sử dụng); **đơn đã lưu**; xem trước trải phẳng | Người bán hàng, xưởng |
 | `/nang-cao/:id` | **Detail View** — giao diện đầy đủ của bản v1 (thư viện, canvas, 4 tab, kiểm tra, bảng chi tiết), có nút **‹ Wizard View** | Thiết kế |
+| `/sap-ton-dxf` | **Sắp tôn** từ file DWG / DXF (hoặc từ bản thiết kế vẽ trong app) → DXF máy laser, JPG | Xưởng |
+| `/sap-ton-dxf/thiet-ke` | **Thiết kế chi tiết** — trình vẽ 2D thay AutoCAD cho bản vẽ phôi (`?moi=1` = tạo bản mới) | Xưởng |
 
 **Trang chọn giao diện:** lần đầu mở app luôn hiện trang này. Nếu tick "Ghi nhớ lựa chọn" (mặc định bật), lần sau mở
 `/` sẽ vào thẳng giao diện đã chọn với đơn gần nhất. Muốn chọn lại: bấm logo **XUÂN THÀNH** ở cả hai giao diện,
@@ -88,6 +90,37 @@ Giống kiểu "cửa trong + ngoài", nhưng **cửa trong không gắn thiết
   báo giá cho khách (A4: logo, hạng mục, VAT, tổng bằng chữ, điều khoản). PDF dùng hộp thoại in của trình duyệt →
   **Lưu thành PDF** (khổ giấy tự đặt theo loại tài liệu).
 - **Xem trước trải phẳng**: khung CNC nền đen, chọn chi tiết, chỉ xem.
+
+### Thiết kế chi tiết — vẽ phôi thay AutoCAD (`/sap-ton-dxf/thiet-ke`)
+
+Vào từ trang Sắp tôn: **＋ Tạo mới bản thiết kế** / **📐 Bản thiết kế đã lưu**. Bố cục: menu chức năng phía trên,
+công cụ vẽ + thuộc tính bên phải, **danh sách chi tiết đã thiết kế bên trái** (trên → dưới, ảnh thu nhỏ, kích thước, SL),
+dòng lệnh phía dưới. Vẽ bằng Canvas 2D (JS thuần — đủ nhanh cho bản vẽ phôi, không cần WebAssembly).
+
+Luồng: **Tạo mới bản thiết kế** → vẽ từng chi tiết → bấm vào con số để sửa kích thước → **💾 Lưu chi tiết** (tên,
+số lượng, độ dày, kiểm tra biên dạng) → **＋ Chi tiết** vẽ tiếp → **✓ Hoàn tất**: ① tải DXF (bản thiết kế luôn được lưu
+trong trình duyệt) → ② **Ghép tự động?** → mở `/sap-ton-dxf` với bản vẽ phôi vừa tạo, sắp tôn + xuất DXF như dưới.
+
+- **Công cụ** (phím tắt): Chọn `V`, Đường cắt `L` (gấp khúc, `C` khép kín), Chữ nhật `R` (bo góc R), Đường tròn `C`,
+  Cung 3 điểm `A`, Đa giác đều `G`, Lỗ tròn `H` (Ø6 mặc định, Ø4…Ø22), Rãnh ovan `O` (20×8,5 mặc định — lỗ phổ biến nhất
+  trong bản vẽ mẫu), Đường gấp `B` (xanh lá, không cắt), Di chuyển `M`, Sao chép `P`; Xoá, Xoay 90°, Lật ngang/dọc,
+  **Mảng** (nhân hàng × cột — lỗ thông gió), đổi nét Cắt ↔ Gấp. Ctrl+Z / Ctrl+Y, Ctrl+A, Ctrl+S = lưu chi tiết.
+- **Nhập số khi vẽ** (kiểu AutoCAD, gõ rồi ↵): `500` = dài 500 theo hướng chuột; `dx,dy` = dời tương đối (chữ nhật:
+  `Rộng,Cao`); `100<30` = dài 100 góc 30°; `#x,y` = toạ độ tuyệt đối; đường tròn: số = **đường kính**; đa giác: số = cạnh.
+  Dấu thập phân là `.`.
+- **Sửa kích thước trên bản vẽ**: mỗi cạnh / Ø / R hiện **con số xanh** — bấm vào (hoặc bấm đúp vào cạnh) → gõ số ↵.
+  Chọn 1 lỗ / rãnh → hiện **khoảng cách tới 4 mép** chi tiết (số vàng, đo tới tâm lỗ / mép ô chữ nhật) — bấm để sửa.
+  Ô *Thuộc tính* bên phải sửa được mọi tham số. **Kéo giãn** (mặc định bật): đổi rộng/cao chữ nhật hoặc cạnh đa giác kín
+  → lỗ, đường gấp ở nửa xa đi theo mép, lỗ đúng giữa dời ½ (vẫn ở giữa) — kiểu STRETCH (`editDim` trong `geometry/sketch.ts`).
+- **Bắt điểm** F3 (đầu mút ■, trung điểm ▲, tâm ●, góc phần tư ◆), **Lưới** F7 (bước tự theo mức phóng), **Vuông góc** F8
+  (hoặc giữ Shift). Lăn chuột = thu phóng, chuột giữa / Space + kéo = dời khung, `Z` / bấm đúp chỗ trống = vừa khung.
+- **Lưu**: `localStorage` (`xt-sketch-designs-v1`; bản đang vẽ dở `xt-sketch-draft` — F5 không mất). Kiểm tra khi lưu
+  dùng đúng bộ nhận dạng của trang Sắp tôn: phải ra **1 biên dạng kín** (báo số lỗ, đường gấp, m²).
+- **DXF xuất** (`sketchToDxf`): R12, mm; layer `CUT` trắng = cắt, `BEND` xanh lá = gấp, `TEXT` = nhãn; chi tiết xếp thành
+  hàng theo thứ tự danh sách (→ mã CT01, CT02… ở trang Sắp tôn); nhãn **`SL:nP` dưới mỗi chi tiết** → trang Sắp tôn tự đọc
+  số lượng. **Không ghi được DWG** trong trình duyệt (LibreDWG bản web chỉ đọc): mở DXF bằng AutoCAD → Save As DWG.
+- Mô hình hình học: `geometry/sketch.ts` (TS thuần — hình tham số: line, poly, rect, circle, arc, ngon, slot), test
+  `geometry/sketch.spec.ts` (vẽ → DXF → nhận dạng: đủ chi tiết, lỗ, đường gấp, SL). State: `core/sketch.store.ts`.
 
 ### Sắp tôn từ file DWG / DXF → ảnh JPG (`/sap-ton-dxf`)
 
@@ -260,9 +293,11 @@ src/
    │  ├─ gaps.ts                lỗ khoét (ô chữ nhật nội tiếp) → chỗ đặt chi tiết trong lỗ / lấp chi tiết phụ
    │  ├─ pair-nest.ts           ghép cặp lồng chi tiết vát góc (trượt theo biên thật, xoay 180°)
    │  ├─ geometry.spec.ts       unit test (20 test)
+   │  ├─ sketch.ts              trình vẽ chi tiết: hình tham số, sửa kích thước / kéo giãn, xuất DXF phôi có nhãn SL
+   │  ├─ sketch.spec.ts         unit test trình vẽ (8 test)
    │  └─ dxf-import.spec.ts     unit test nhập DXF/DWG, bảng phôi SL, MaxRects, xuất DXF tấm, màu nét, lấp phôi vụn (28 test)
    ├─ pages/                    wizard-page (/cau-hinh), result-page (/don-hang), advanced-page (/nang-cao),
-   │                            dxf-nest-page (/sap-ton-dxf)
+   │                            dxf-nest-page (/sap-ton-dxf), sketch-page (/sap-ton-dxf/thiet-ke)
    ├─ wizard/
    │  ├─ wizard.service.ts      trạng thái wizard (signals), 8 bước, gán luật → bước
    │  ├─ wizard-data.ts         nhóm thiết bị, bộ mẫu, kích thước phổ biến, IP, phụ kiện tuỳ chọn
@@ -278,6 +313,7 @@ src/
    │  ├─ catalog.service.ts     nạp JSON
    │  ├─ project-repository.ts  interface ProjectRepository + bản localStorage
    │  ├─ project.store.ts       state toàn app (signals) + thao tác
+   │  ├─ sketch.store.ts        bản thiết kế chi tiết (localStorage) + NestHandoff (chuyển DXF sang trang Sắp tôn)
    │  └─ export.service.ts      tải DXF / CSV / XLSX / in
    └─ components/               header, stepper, thư viện, canvas, 3D, trải phẳng, sắp tôn, panel phải, bảng chi tiết, xuất, trang in
 ```

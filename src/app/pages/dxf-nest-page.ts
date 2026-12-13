@@ -1,9 +1,10 @@
-import { AfterViewInit, Component, computed, effect, ElementRef, OnDestroy, signal, untracked, viewChild } from '@angular/core';
+import { AfterViewInit, Component, computed, effect, ElementRef, inject, OnDestroy, signal, untracked, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import Konva from 'konva';
 import { CncStage } from '../components/konva-view';
 import { drawNest, drawSource, LayerMode, NEST_BG, NestDrawOpts, NestLayout, nestLayout, REMNANT_MIN, remnantOf, sourceToWorld } from '../components/dxf-nest-render';
 import { saveBlob } from '../core/export.service';
+import { NestHandoff } from '../core/sketch.store';
 import {
   assignQuantities,
   BBox,
@@ -171,6 +172,7 @@ const keyOf = (p: ImportedPart): string => `${Math.round(p.world.minX)},${Math.r
   styleUrl: './dxf-nest-page.scss',
 })
 export class DxfNestPage implements AfterViewInit, OnDestroy {
+  private readonly handoff = inject(NestHandoff);
   // ── file ──
   readonly fileName = signal('');
   readonly fileSize = signal(0);
@@ -636,6 +638,9 @@ export class DxfNestPage implements AfterViewInit, OnDestroy {
       this.down = null;
     });
     this.ready.set(true);
+    // bản vẽ chuyển từ trình vẽ chi tiết (/sap-ton-dxf/thiet-ke → "Ghép tự động")
+    const h = this.handoff.take();
+    if (h) void this.load(new File([h.text], h.name + '.dxf', { type: 'application/dxf' }));
   }
 
   ngOnDestroy(): void {

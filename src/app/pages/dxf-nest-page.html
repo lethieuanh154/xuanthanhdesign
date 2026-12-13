@@ -9,6 +9,8 @@
       <b>XUÂN THÀNH</b>
     </a>
     <h1>Sắp tôn từ file DWG / DXF</h1>
+    <a class="btn sm primary sketch-link" routerLink="/sap-ton-dxf/thiet-ke" [queryParams]="{ moi: 1 }" title="Vẽ chi tiết ngay trên trình duyệt, không cần AutoCAD">＋ Tạo mới bản thiết kế</a>
+    <a class="btn sm sketch-link" routerLink="/sap-ton-dxf/thiet-ke" title="Mở các bản thiết kế đã lưu">📐 Bản thiết kế đã lưu</a>
     @if (fileName()) {
       <span class="file mono">{{ fileName() }} · {{ fmt(fileSize() / 1024, 0) }} KB</span>
     }
